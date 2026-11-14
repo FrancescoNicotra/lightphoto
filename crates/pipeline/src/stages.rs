@@ -135,6 +135,7 @@ pub(crate) struct SpatialKey {
     pub local: [f32; 3],
     /// Post-crop vignette: amount, midpoint, roundness, feather.
     pub vignette: [f32; 4],
+    pub glow: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

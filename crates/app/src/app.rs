@@ -17,6 +17,7 @@ use crate::i18n::{tr, trf};
 use crate::icons::{icon_button, Icon};
 use crate::crop_tool::{CropTool, ASPECTS};
 use crate::export_ui::{self, DialogResult, ExportEvent, ExportJob, ExportSettings};
+use crate::merge_ui::{self, MergeDialog};
 use crate::library::{self, PresetEntry, PresetKind};
 use crate::masks_ui::{Kind, MaskEditor, MaskUi};
 use crate::panels::{self, PanelAction, PanelInput, PanelState};
@@ -163,6 +164,11 @@ pub struct LumenApp {
     /// Photo being exported and batch size.
     export_progress: Option<(usize, usize)>,
 
+    /// Photo ▸ Merge to HDR: the session, kept after its dialog closes
+    /// while the full merge runs.
+    merge: Option<MergeDialog>,
+    merge_open: bool,
+
     message: Option<(String, Instant, bool)>,
     title: String,
     script: Option<Script>,
@@ -230,6 +236,8 @@ impl LumenApp {
             export_rx,
             exporting: 0,
             export_progress: None,
+            merge: None,
+            merge_open: false,
             message: None,
             title: String::new(),
             script: Script::from_env(),
@@ -688,6 +696,7 @@ impl LumenApp {
                 self.preset_rx = None;
             }
         }
+        self.poll_merge(ctx);
         while let Ok(e) = self.export_rx.try_recv() {
             match e {
                 ExportEvent::Started { index, total, photo } => {
@@ -781,6 +790,10 @@ impl LumenApp {
         }
         if pressed(shortcut(cmd, Key::O)) {
             self.pick_folder(ctx);
+        }
+        // ⌃H on every platform, as in Lightroom (⌘H hides the app on macOS).
+        if pressed(shortcut(Modifiers::CTRL, Key::H)) {
+            self.open_merge(merge_ui::Options::default(), ctx);
         }
         if pressed(shortcut(cmd, Key::S)) {
             self.save_sidecar();
@@ -962,6 +975,20 @@ impl LumenApp {
                 if ui.add_enabled(self.current.is_some(), egui::Button::new(tr("Reset all", "Reimposta tutto"))).clicked() {
                     ui.close();
                     self.reset_edit();
+                }
+            });
+            ui.menu_button(tr("Photo", "Foto"), |ui| {
+                let blocked = self.merge_blocked();
+                let n = self.targets().len();
+                let label = if n > 1 { trf!("Merge {n} photos to HDR…", "Unisci {n} foto in HDR…") } else { tr("Merge to HDR…", "Unisci in HDR…").to_string() };
+                let button = egui::Button::new(label).shortcut_text(keys(Modifiers::CTRL, Key::H));
+                let response = ui.add_enabled(blocked.is_none(), button);
+                if let Some(reason) = &blocked {
+                    response.clone().on_disabled_hover_text(reason);
+                }
+                if response.clicked() {
+                    ui.close();
+                    self.open_merge(merge_ui::Options::default(), &ctx);
                 }
             });
             ui.menu_button(tr("View", "Vista"), |ui| {
@@ -1249,6 +1276,17 @@ impl LumenApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(m) = &self.merge {
+                    if m.merging {
+                        if ui.small_button("×").on_hover_text(tr("Cancel the HDR merge", "Annulla l'unione HDR")).clicked() {
+                            m.cancel();
+                        }
+                        if let Some((stage, f)) = m.progress() {
+                            ui.add(egui::ProgressBar::new(f).desired_width(140.0).text(format!("HDR · {}", merge_ui::stage_name(stage))));
+                        }
+                        ui.spinner();
+                    }
+                }
                 if let Some((i, n)) = self.export_progress {
                     ui.add(egui::ProgressBar::new(i as f32 / n.max(1) as f32).desired_width(120.0).text(format!("{}/{n}", i + 1)));
                 }
@@ -1256,7 +1294,7 @@ impl LumenApp {
                     ui.spinner();
                 }
                 if let Some((text, at, error)) = &self.message {
-                    if at.elapsed() < Duration::from_secs(8) || self.exporting > 0 {
+                    if at.elapsed() < Duration::from_secs(8) || self.exporting > 0 || self.merge.as_ref().is_some_and(|m| m.merging) {
                         let color = if *error { ui.visuals().error_fg_color } else { theme::TEXT };
                         // Shortened to the room left by the photo's details.
                         let text = RichText::new(text).color(color);
@@ -1523,6 +1561,87 @@ impl LumenApp {
         self.thumbs_asked = Some((c.path.clone(), self.presets.len()));
     }
 
+    /// Why the selection cannot be merged to HDR, if it cannot.
+    fn merge_blocked(&self) -> Option<String> {
+        let n = self.targets().len();
+        if self.merge.as_ref().is_some_and(|m| m.merging) {
+            Some(tr("A merge is already running", "Un'unione è già in corso").into())
+        } else if !(2..=merge::MAX_FRAMES).contains(&n) {
+            Some(trf!("Select 2 to {} photos of a bracket (⌘/Ctrl-click)", "Seleziona da 2 a {} foto di una forcella (⌘/Ctrl-clic)", merge::MAX_FRAMES))
+        } else {
+            None
+        }
+    }
+
+    /// Opens the merge dialog on the selected photos.
+    fn open_merge(&mut self, options: merge_ui::Options, ctx: &egui::Context) {
+        if let Some(reason) = self.merge_blocked() {
+            self.say(reason, true);
+            return;
+        }
+        let paths: Vec<PathBuf> = self.targets().into_iter().filter_map(|i| self.photos.get(i).cloned()).collect();
+        self.merge = Some(MergeDialog::new(paths, options, self.adobe.clone(), ctx));
+        self.merge_open = true;
+    }
+
+    fn poll_merge(&mut self, ctx: &egui::Context) {
+        let Some(m) = &mut self.merge else { return };
+        match m.poll(ctx) {
+            Some(merge_ui::Outcome::Done { path, ms }) => {
+                self.merge = None;
+                let secs = ms as f64 / 1000.0;
+                self.say(trf!("Merged to {} ({secs:.1} s)", "Unite in {} ({secs:.1} s)", file_name(&path)), false);
+                // The new DNG joins the folder and opens.
+                if let Some(dir) = path.parent().map(Path::to_path_buf) {
+                    self.open_folder(dir, Some(&path), ctx);
+                }
+            }
+            Some(merge_ui::Outcome::Failed(error)) => {
+                self.say(trf!("HDR merge failed: {error}", "Unione HDR non riuscita: {error}"), true);
+                // The open dialog shows the error; a background merge just ends.
+                if !self.merge_open {
+                    self.merge = None;
+                }
+            }
+            Some(merge_ui::Outcome::Cancelled) => {
+                self.say(tr("HDR merge cancelled", "Unione HDR annullata"), false);
+                self.merge = None;
+                self.merge_open = false;
+            }
+            None => {}
+        }
+    }
+
+    fn merge_dialog(&mut self, ctx: &egui::Context) {
+        if !self.merge_open {
+            return;
+        }
+        let Some(m) = &mut self.merge else {
+            self.merge_open = false;
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::unique("merge-hdr")).show(ctx, |ui| {
+            ui.set_width(760.0);
+            m.ui(ui)
+        });
+        match modal.inner {
+            merge_ui::Action::Merge => {
+                m.start_merge();
+                self.merge_open = false;
+                self.say(tr("Merging to HDR…", "Unione in HDR…"), false);
+            }
+            merge_ui::Action::Cancel => {
+                self.merge = None;
+                self.merge_open = false;
+            }
+            merge_ui::Action::None if modal.should_close() => {
+                self.merge = None;
+                self.merge_open = false;
+            }
+            merge_ui::Action::None => {}
+        }
+    }
+
     fn export_dialog(&mut self, ctx: &egui::Context) {
         if !self.export_open {
             return;
@@ -1560,6 +1679,7 @@ impl LumenApp {
             && self.preset_rx.is_none()
             && self.thumbs_pending == 0
             && self.exporting == 0
+            && self.merge.as_ref().is_none_or(|m| !m.busy())
             && self.current.as_ref().is_some_and(|c| c.edit == c.saved)
             && self.presets.iter().filter(|p| !matches!(p.kind, PresetKind::Broken(_))).all(|p| self.preset_thumbs.contains_key(&(c.path.clone(), p.path.clone())))
     }
@@ -1597,6 +1717,20 @@ impl LumenApp {
                 _ => self.panel_state.grading_tab = n,
             },
             Step::ExportDialog(open) => self.export_open = open,
+            Step::Merge(options) => match (&mut self.merge, options) {
+                // Open: change the options of the dialog.
+                (Some(m), Some(o)) if self.merge_open => m.options = o,
+                (_, Some(o)) => self.open_merge(o, ctx),
+                (Some(m), None) => m.start_merge(),
+                (None, None) => eprintln!("script: no merge dialog open"),
+            },
+            Step::MergeCancel => {
+                if let Some(m) = &self.merge {
+                    m.cancel();
+                }
+                self.merge = None;
+                self.merge_open = false;
+            }
             Step::Export => self.start_export(ctx),
             Step::Photo(d) => self.step_photo(d),
             Step::Open(i) => self.select_only(i.min(self.photos.len().saturating_sub(1))),
@@ -1817,6 +1951,7 @@ impl eframe::App for LumenApp {
             .show(ui, |ui| self.develop_panel(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.central(ui));
         self.export_dialog(&ctx);
+        self.merge_dialog(&ctx);
 
         // One undo step per gesture: record when nothing is being dragged
         // or typed.

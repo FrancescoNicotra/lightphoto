@@ -220,6 +220,12 @@ pub struct Prepared {
     plans: Vec<FramePlan>,
     /// Reference metadata (no pixels).
     meta: Capture,
+    /// Shot indices by increasing exposure.
+    order: Vec<usize>,
+    /// Full-resolution → half-size coordinates.
+    from_full: Transform,
+    /// A shot failed to align: ghost removal stays at Medium or above.
+    align_failed: bool,
 }
 
 /// Decodes the shots at half size and works out exposures, alignment and
@@ -415,7 +421,7 @@ pub fn prepare(sources: Vec<Source>, opts: &MergeOptions, ctl: &Control) -> Resu
             transform: plans[i].transform.unwrap_or(Transform::IDENTITY),
         })
         .collect();
-    Ok(Prepared { frames, reference, warnings, crop, baseline_noise, shots, ghosts, timings, plans, meta })
+    Ok(Prepared { frames, reference, warnings, crop, baseline_noise, shots, ghosts, timings, plans, meta, order, from_full, align_failed: failed })
 }
 
 fn auto_crop(shots: &[Shot]) -> Option<CropRect> {
@@ -480,9 +486,57 @@ impl Prepared {
         hdr::merge_shots(&self.shots, &self.plans, self.ghosts.is_some())
     }
 
+    /// EXIF orientation of the shots.
+    pub fn orientation(&self) -> raw::Orientation {
+        self.meta.info.orientation
+    }
+
+    /// Changes the ghost removal level, from the shots in memory (no new
+    /// decoding or alignment). A shot left unaligned keeps it at Medium or
+    /// above. The effective level is in [`Ghosts::level`].
+    pub fn set_deghost(&mut self, deghost: Deghost) {
+        let deghost = if self.align_failed { deghost.max(Deghost::Medium) } else { deghost };
+        let weights: Vec<FrameWeight> = self.plans.iter().map(|p| p.weight).collect();
+        self.ghosts = ghost::detect(&self.shots, &weights, self.reference, &self.order, deghost, self.from_full);
+        for (i, p) in self.plans.iter_mut().enumerate() {
+            p.ghost = self.ghosts.as_ref().and_then(|g| g.masks[i].clone());
+        }
+    }
+
+    /// Turns the automatic crop on or off.
+    pub fn set_auto_crop(&mut self, on: bool) {
+        self.crop = if on { auto_crop(&self.shots) } else { None };
+    }
+
+    /// The half-size merge developed with default settings, upright, at
+    /// most 1024 px, without the crop (see [`Prepared::crop`]), for a
+    /// preview before merging; and the ghost overlay at the same size
+    /// (0..1 per pixel) when ghost removal is on.
+    pub fn render_preview(&self, adobe: &AdobeProfiles) -> (image::RgbImage, Option<Vec<f32>>) {
+        let img = self.preview();
+        let s = output::output_scale(&img);
+        let data = output::scaled(img, s);
+        let baseline_exposure = self.meta.info.baseline_exposure + (1.0 / s as f64).log2();
+        let rgb = output::render(&data, &self.meta, baseline_exposure, None, adobe, true);
+        let overlay = self.ghosts.as_ref().map(|g| {
+            let plane = Image::from_fn(g.width, g.height, |x, y| [g.overlay[y * g.width + x]; 3]);
+            let plane = plane.oriented(self.orientation());
+            let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+            // Nearest half-size pixel for each preview pixel.
+            (0..w * h)
+                .map(|i| {
+                    let x = ((i % w) * plane.width / w).min(plane.width - 1);
+                    let y = ((i / w) * plane.height / h).min(plane.height - 1);
+                    plane.get(x, y)[0]
+                })
+                .collect()
+        });
+        (rgb, overlay)
+    }
+
     /// Pass 2: the full-resolution merge. The half-size shots are dropped first.
     pub fn merge(self, ctl: &Control) -> Result<Merged, MergeError> {
-        let Prepared { frames, reference, warnings, crop, baseline_noise, shots, ghosts, mut timings, plans, meta } = self;
+        let Prepared { frames, reference, warnings, crop, baseline_noise, shots, ghosts, mut timings, plans, meta, .. } = self;
         drop(shots);
         let image = hdr::merge_full(&plans, reference, ctl, &mut timings)?;
         Ok(Merged { image, frames, warnings, crop, baseline_noise, ghosts, timings, meta })

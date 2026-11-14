@@ -113,28 +113,39 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Contrast, Highlights, Shadows, Whites, Blacks (−100..100 each).
+/// Contrast, Whites, Blacks (−100..100 each). Highlights and Shadows are
+/// local, in linear light: see [`crate::tonemap`].
 pub fn basic(b: &Basic) -> Lut1 {
-    // Strengths fitted against Lightroom (see docs/pipeline.md, "Taratura").
+    contrast(b).then(&ends(b))
+}
+
+/// Contrast, around mid grey. Strengths fitted against Lightroom (see
+/// docs/pipeline.md, "Taratura").
+pub fn contrast(b: &Basic) -> Lut1 {
     let k = 1.0 + b.contrast / 100.0 * 0.25;
-    // v·(1−v)³ peaks at 0.25, v³·(1−v) at 0.75; both normalised to peak 1.
-    let shadows = |v: f32| v * (1.0 - v).powi(3) / 0.1055;
-    let highlights = |v: f32| v.powi(3) * (1.0 - v) / 0.1055;
     Lut1::from_fn(|v| {
-        let mut v = if (k - 1.0).abs() < 1e-6 {
+        if (k - 1.0).abs() < 1e-6 {
             v
         } else if v < MID_GREY {
             MID_GREY * (v / MID_GREY).powf(k)
         } else {
             1.0 - (1.0 - MID_GREY) * ((1.0 - v) / (1.0 - MID_GREY)).powf(k)
-        };
-        v += b.highlights / 100.0 * 0.02 * highlights(v);
-        v += b.shadows / 100.0 * 0.15 * shadows(v);
-        v += b.whites / 100.0 * 0.15 * v.powi(4);
-        v += b.blacks / 100.0 * 0.06 * (1.0 - v).powi(4);
-        v
+        }
     })
     .monotone()
+}
+
+/// Contrast, Highlights/Shadows evaluated on each pixel, Whites/Blacks: the
+/// whole Basic panel as one point-wise curve, for the local corrections
+/// (masks), whose Highlights/Shadows are not local filters.
+pub fn basic_pointwise(b: &Basic) -> Lut1 {
+    let local = crate::tonemap::LocalTone { highlights: b.highlights, shadows: b.shadows };
+    contrast(b).then(&Lut1::from_fn(|v| v + local.delta(v)).monotone()).then(&ends(b))
+}
+
+/// Whites and Blacks, after the local Highlights/Shadows.
+pub fn ends(b: &Basic) -> Lut1 {
+    Lut1::from_fn(|v| v + b.whites / 100.0 * 0.15 * v.powi(4) + b.blacks / 100.0 * 0.06 * (1.0 - v).powi(4)).monotone()
 }
 
 /// The parametric curve: four tonal regions split at Shadow/Midtone/Highlight
@@ -253,10 +264,15 @@ mod tests {
         assert!(at(low_contrast.clone(), 0.1) > 0.1 && at(low_contrast.clone(), 0.9) < 0.9);
         assert!((at(low_contrast, MID_GREY) - MID_GREY).abs() < 1e-3);
 
+        // Highlights and Shadows are local now (tonemap.rs): not in this curve,
+        // but in the point-wise one of the masks.
+        let local = Basic { shadows: 50.0, highlights: -50.0, ..Default::default() };
+        assert!((at(local.clone(), 0.25) - 0.25).abs() < 1e-3);
+        let masked = |b: Basic, v: f32| basic_pointwise(&b).get(v);
         let shadows = Basic { shadows: 50.0, ..Default::default() };
-        assert!(at(shadows.clone(), 0.25) > 0.27 && (at(shadows, 0.9) - 0.9).abs() < 0.01);
+        assert!(masked(shadows.clone(), 0.25) > 0.27 && (masked(shadows, 0.9) - 0.9).abs() < 0.01);
         let highlights = Basic { highlights: -50.0, ..Default::default() };
-        assert!(at(highlights.clone(), 0.75) < 0.745 && (at(highlights, 0.1) - 0.1).abs() < 0.01);
+        assert!(masked(highlights.clone(), 0.75) < 0.745 && (masked(highlights, 0.1) - 0.1).abs() < 0.01);
         assert!(at(Basic { blacks: 100.0, ..Default::default() }, 0.0) > 0.05);
         assert!(at(Basic { whites: -100.0, ..Default::default() }, 1.0) < 0.9);
     }

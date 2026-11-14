@@ -443,6 +443,10 @@ fn effects(ui: &mut Ui, edit: &mut Edit) {
     Slider::new(tr("Midpoint", "Punto medio"), 0.0..=100.0, 50.0).show(ui, &mut e.vignette_midpoint);
     Slider::new(tr("Roundness", "Rotondità"), -100.0..=100.0, 0.0).show(ui, &mut e.vignette_roundness);
     Slider::new(tr("Feather", "Sfumatura"), 0.0..=100.0, 50.0).show(ui, &mut e.vignette_feather);
+    subheading(ui, tr("Glow", "Bagliore"));
+    ui.push_id("glow", |ui| {
+        Slider::new(tr("Amount", "Fattore"), 0.0..=100.0, 0.0).show(ui, &mut e.glow);
+    });
     subheading(ui, tr("Grain", "Grana"));
     ui.push_id("grain", |ui| {
         Slider::new(tr("Amount", "Fattore"), 0.0..=100.0, 0.0).show(ui, &mut e.grain_amount);

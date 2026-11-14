@@ -53,6 +53,19 @@ pub fn blend(before: &DevelopSettings, after: &DevelopSettings, t: f32, as_shot:
 
     let mut out = after.clone();
     out.apply(&blended);
+    // Lumen's own settings (Glow), from the values themselves: their keys
+    // are left out of a sidecar when 0.
+    let values: Vec<f32> = xmp::lumen_scalars(before)
+        .into_iter()
+        .zip(xmp::lumen_scalars(after))
+        .map(|((key, vb), (_, va))| {
+            let (lo, hi) = range(key);
+            (vb + (va - vb) * t).clamp(lo, hi)
+        })
+        .collect();
+    for ((_, field), v) in xmp::lumen_scalars_mut(&mut out).into_iter().zip(values) {
+        *field = v;
+    }
     // The curves keep the preset's name ("Custom"…) unless both are linear.
     if [&out.curves.master, &out.curves.red, &out.curves.green, &out.curves.blue].iter().all(|c| c.is_identity()) {
         out.curves.name = "Linear".into();
@@ -98,7 +111,7 @@ fn range(key: &str) -> (f32, f32) {
         "Sharpness", "SharpenDetail", "SharpenEdgeMasking", "LuminanceSmoothing", "ColorNoiseReduction",
         "ColorNoiseReductionDetail", "ColorNoiseReductionSmoothness", "GrainAmount", "GrainSize", "GrainFrequency",
         "PostCropVignetteMidpoint", "PostCropVignetteFeather", "SplitToningShadowSaturation", "SplitToningHighlightSaturation",
-        "ColorGradeMidtoneSat", "ColorGradeGlobalSat", "ColorGradeBlending",
+        "ColorGradeMidtoneSat", "ColorGradeGlobalSat", "ColorGradeBlending", "Glow",
     ];
     match key {
         "Exposure2012" => (-5.0, 5.0),
@@ -209,6 +222,17 @@ mod tests {
         let mut back = double.clone();
         back.apply(&props);
         assert_eq!(back, double);
+    }
+
+    /// Glow is a Lumen key, missing (0) when unused: it scales too.
+    #[test]
+    fn glow_scales_with_the_amount() {
+        let before = DevelopSettings::default();
+        let mut after = before.clone();
+        after.effects.glow = 60.0;
+        assert_eq!(blend(&before, &after, 0.5, None).effects.glow, 30.0);
+        assert_eq!(blend(&after, &before, 0.5, None).effects.glow, 30.0);
+        assert_eq!(blend(&before, &after, 2.0, None).effects.glow, 100.0);
     }
 
     #[test]
