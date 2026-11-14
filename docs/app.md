@@ -20,7 +20,7 @@ The interface is in English, or in Italian when the operating system's language 
 | Left | two tabs. **Presets**: presets of the chosen folder (`.xmp`, "mobile" `.dng`, `.cube`/`.3dl`), grouped by preset group or sub-folder, with search, each with a thumbnail of the open photo developed with it. Hovering a preset previews it; a click applies it to the open photo, or to every selected photo |
 | Centre | the photo, with a hand cursor: drag (or scroll with two fingers) to move it when it is larger than the view. **Zoom** around the cursor with a trackpad pinch, Alt + wheel on Windows / ⌥ Option + wheel on macOS, or Ctrl/⌘ + wheel; or with the zoom control of the toolbar above (Fit, −, the percentage with 25–400%, +), or `Z` for fit/100%. The toolbar also has icons (names in the tooltips) for Before and the three comparison views; the **tool strip** on its left has the tools ([Tools](#tools)) |
 | Left, **Masks** tab (`M`) | local corrections: see [Masks](#masks) |
-| Right | RGB histogram with clipping marks and shooting data; preset **Amount**; panels Profile & LUT (amount of the profile and of the LUT), Basic (white balance presets and Temp/Tint, tone, presence), Tone curve (parametric, editable master points, R/G/B), HSL (8 bands × hue/saturation/luminance), Color grading (3-way and global wheels, Blending, Balance), Detail, Effects (vignette, grain), Calibration |
+| Right | RGB histogram with clipping marks and shooting data; preset **Amount**; panels Profile & LUT (amount of the profile and of the LUT), Basic (white balance presets and Temp/Tint, tone, presence), Tone curve (parametric, editable master points, R/G/B), HSL (8 bands × hue/saturation/luminance), Color grading (3-way and global wheels, Blending, Balance), Detail, Effects (vignette, glow, grain), Calibration |
 | Bottom | filmstrip of the open folder and status bar with decode/develop times, notes (Adobe profiles in use, what is approximated) and export progress |
 
 Sliders: double-click the label or the track to reset; click the number to type a value, or drag on it. Double-clicking Temp./Tint goes back to the "As Shot" white balance. In the point curve: click on the curve to add a point, drag to move it, double-click to remove it.
@@ -105,7 +105,7 @@ Edits are saved automatically, one second after the last change, when switching 
 
 - RAW files: `name.xmp` next to the photo, Lightroom's sidecar, with the `crs:` settings, the profile and tables copied from the preset.
 - JPEG/PNG/TIFF: `name.jpg.xmp` (the extension kept, so a RAW and a JPEG with the same name do not share a file). Lightroom stores their settings inside the image, which Lumen never modifies; it ignores these sidecars.
-- Existing sidecars are updated in place, keeping other namespaces and unknown keys. The LUT path and amount go in Lumen's own namespace ([xmp-format.md](xmp-format.md#7-sidecars-written-by-lumen)).
+- Existing sidecars are updated in place, keeping other namespaces and unknown keys. The LUT path and amount, and Glow, go in Lumen's own namespace ([xmp-format.md](xmp-format.md#7-sidecars-written-by-lumen)).
 
 Photos edited in a batch (preset or paste on a selection) are saved immediately.
 

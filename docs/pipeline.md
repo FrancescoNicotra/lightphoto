@@ -11,17 +11,21 @@ Implemented in the [`pipeline`](../crates/pipeline) crate. Every Camera Raw pane
 | 1b | **Camera profile HueSatMap** | linear ProPhoto | only with an Adobe DCP (see below), interpolated between the two illuminants like the matrices |
 | 2 | **Calibration** | linear 3×3 matrix | each Rec.709 primary rotated in hue (±100 ≈ ±25°) and scaled in saturation; white stays white |
 | 3 | **Exposure** | linear | `Exposure2012` + the DNG `BaselineExposure` |
+| 3b | **Highlight recovery** (raw, Highlights < 0) | linear, log₂ luminance | the edge-aware base above half of the clip point is compressed (70% of its stops at −100), bringing reconstructed highlights back below the shoulder; see [Local tone](#local-tone-and-edge-aware-filters) |
 | 4 | **Shoulder** (raw only) | linear | identity up to 0.7, then `tanh`: highlights above clipping (reconstructed at decoding, see below) stay recoverable |
 | 4b | **LookTable** | linear ProPhoto | the Look's (e.g. Adobe Color), otherwise the DCP's |
 | 5 | **Profile curve** | linear / Melissa* | raw only: the DCP `ProfileToneCurve` or, when missing (as in Adobe Standard, or without a DCP), the DNG SDK default **ACR3** curve ([`acr3.rs`](../crates/pipeline/src/acr3.rs)); applied in linear with the SDK's hue-preserving "RGB tone" method. Then the Look's curve (Adobe Color: a gentle S) |
 | 6 | **Profile RGB table** | declared primaries and gamma | `crs:RGBTable` of creative profiles, with Amount |
-| 7 | **Basic** | Melissa | Contrast (power curve around mid grey), Highlights/Shadows (bells centred at 0.75 and 0.25), Whites/Blacks (ends). **Global**, not local as in Adobe |
+| 7 | **Contrast** | Melissa | power curve around mid grey |
+| 7a | **Highlights / Shadows** | Melissa | **local**: bells centred at 0.75 and 0.25 evaluated on an edge-aware base (guided filter, 2% of the long edge) instead of each pixel ([`tonemap.rs`](../crates/pipeline/src/tonemap.rs)) |
+| 7b | **Whites / Blacks** | Melissa | the ends of the curve |
 | 8 | **Curves** | Melissa | parametric (4 regions with splits) → master points → R/G/B, monotone cubic spline (Fritsch–Carlson) |
 | 9 | **ShadowTint** | Melissa | green/magenta in the shadows |
-| 9b | **Local corrections (point-wise)** | Melissa | for each mask, through its weight map: Exposure and Temperature/Tint as gains in linear, Contrast/Highlights/Shadows/Whites/Blacks through the Basic tone curve, Saturation around the luma ([`masks.rs`](../crates/pipeline/src/masks.rs)) |
+| 9b | **Local corrections (point-wise)** | Melissa | for each mask, through its weight map: Exposure and Temperature/Tint as gains in linear, Contrast/Highlights/Shadows/Whites/Blacks through one point-wise Basic curve (a mask's Highlights/Shadows are not local filters), Saturation around the luma ([`masks.rs`](../crates/pipeline/src/masks.rs)) |
 | 10 | **Colour NR** | Melissa | chroma blur, radius ∝ Amount |
-| 11 | **Texture / Clarity** | Melissa luma | difference from a blur (0.15% / 1.2% of the long edge), weighted towards the midtones |
-| 12 | **Dehaze** | Melissa | global veil model |
+| 11 | **Texture / Clarity** | Melissa luma | difference from an edge-aware base (guided filter, 0.25% / 2% of the long edge), weighted towards the midtones: no halos along strong edges |
+| 12 | **Dehaze** | Melissa | dark channel prior: airlight from the haziest pixels, transmission refined by a guided filter |
+| 12b | **Glow** (Lumen) | linear light | the bright parts blurred at 1.2% and 4% of the long edge, added back with a screen blend |
 | 13 | **Sharpening** | Melissa luma | unsharp mask: Radius, Detail (halo limit), Masking (edges only) |
 | 13b | **Local corrections (spatial)** | Melissa | Texture/Clarity, Dehaze and Sharpness of each mask: the global operation on a copy, blended in through the weights |
 | 14 | **Post-crop vignette** | Melissa | Amount, Midpoint, Roundness, Feather |
@@ -95,10 +99,22 @@ Folders searched: those in `LUMEN_ADOBE_DIR`; on macOS the Lightroom and Lightro
 ## Missing or approximate
 
 - **Without an Adobe install** the Adobe Color LookTable is not available: only its curve is applied, and the CLI says so.
-- **Highlights/Shadows, Texture, Clarity, Dehaze** are global or simple. In Adobe they are local, edge-aware filters (a guided filter would get closer).
+- **Highlights/Shadows, Texture, Clarity, Dehaze** are local and edge-aware now, but only Highlights/Shadows (through the global curve they inherit) and the combination in the "Dreamy" reference are fitted to Lightroom; single-slider references are still to be made (`tools/calibrate`).
 - **Luminance noise reduction** is not implemented (the CLI says so).
 - **Lens correction**: only what the file carries (see [Lens corrections](#lens-corrections)); no lens database (lensfun), no correction of lateral chromatic aberration or vignetting for Panasonic RW2s (not in their metadata), no Optics panel in the app.
 - **Input ICC profiles** (JPEG/TIFF): sRGB is assumed.
+
+## Local tone and edge-aware filters
+
+All the local filters share [`pipeline::edge`](../crates/pipeline/src/edge.rs): box and Gaussian blurs, a min filter and the **guided filter** (He, Sun and Tang), in its fast form, with the coefficients computed on a copy reduced by a quarter of the radius. A guided filter of a plane by itself is a local linear fit `q = a·I + b` with `a = σ²/(σ² + ε)`: where the plane varies much more than ε (an edge) the output follows it, elsewhere it is the local mean. As the *base* of a base/detail split it keeps strong edges in the base, so changing the base or the detail draws no halos along them.
+
+- **Highlights / Shadows** ([`tonemap.rs`](../crates/pipeline/src/tonemap.rs)): the fitted curve of the former global version, evaluated on the base of the Melissa luma (ε = 0.01) instead of the pixel. Each channel reads the base plus its own offset from the luma, so on even areas the result is exactly the global curve's (and the calibration holds), while texture rides on top of the change instead of being flattened, and a building against the sky gets no dark or bright rim. A linear-light version (a gain on the log luminance, keeping the channel ratios) was tried first: lifted shadows came out more saturated than Lightroom's, ΔE 5.5 on the reference against 2.8.
+- **Highlight recovery** (raw files, negative Highlights): in scene-linear light, the base of the log luminance (ε = 0.2 stop²) above half of the clip point loses up to 70% of its stops, so a sky reconstructed above 1.0 comes back below the shoulder. Rendered images stay ≤ 1 and are left to the curve.
+- **Texture / Clarity**: luma minus a guided base (radius 0.25% and 2% of the long edge, ε 0.004 and 0.01). On a dark trunk against a bright sky, Clarity +100 used to draw a ±0.10 rim along the edge with the Gaussian base; now under 0.02 (test `clarity_draws_no_halo_along_a_strong_edge`).
+- **Dehaze**: the dark channel prior (He, Sun and Tang, 2009) on Melissa values. Dark channel over a window of 1.5% of the long edge; airlight = mean colour of the 0.1% haziest pixels; transmission `1 − 0.95·dark(I/A)` refined with a guided filter on the luma; positive amounts recover `(I − A)/max(1 − a(1 − t), 0.1) + A`, negative ones blend towards the airlight, more where the transmission is low.
+- **Glow** (a Lumen slider, Effects panel, `lumen:Glow` in the sidecar): light from the bright parts spreads around them as through a diffusion filter. In linear light, the pixels above the midtones (weighted by their luma) are blurred at 1.2% and 4% of the long edge on a reduced copy and added back with a screen blend `1 − (1 − v)(1 − k·g)`, which never goes past white; the glow keeps the colour of its light.
+
+On the "Dreamy" reference (Highlights −25, Shadows +50, Texture −10, Clarity −15, Dehaze −5) the mean ΔE goes from 2.84 to **2.63**. Cost at 2048 px over a 69 ms render: Highlights/Shadows +6 ms, Texture + Clarity +29 ms, Dehaze +27 ms, Glow +15 ms.
 
 ## `.cube` export
 
@@ -118,7 +134,7 @@ Slider strengths were fitted to a real Lightroom render: the GX80 camera JPEG (`
 | HSL luminance ±100 → luma | ±40% | ±80% |
 | Colour grading saturation 100 → added chroma | 0.12 | 0.36 |
 
-Result: mean ΔE from 7.1 to **2.8** (test `matches_lightroom_on_the_camera_jpeg`). Limits: one image with one preset, so some constants may compensate for each other (the very weak HSL saturation, for example, could hide a colour grading or vibrance that differs from Adobe's). A robust calibration needs Lightroom exports with **one slider at a time**, which can be made for free from JPEGs. The bench for that is `tools/calibrate`: a manifest of references, one per slider, measured at 480 px ([calibration.md](calibration.md), in Italian, lists the exports to make). Raw files still need checking: Adobe's Highlights/Shadows are local and behave differently on high dynamic range files.
+Result: mean ΔE from 7.1 to **2.8** (test `matches_lightroom_on_the_camera_jpeg`). Limits: one image with one preset, so some constants may compensate for each other (the very weak HSL saturation, for example, could hide a colour grading or vibrance that differs from Adobe's). A robust calibration needs Lightroom exports with **one slider at a time**, which can be made for free from JPEGs. The bench for that is `tools/calibrate`: a manifest of references, one per slider, measured at 480 px ([calibration.md](calibration.md), in Italian, lists the exports to make). Raw files still need checking. Highlights/Shadows are local since the fit (see [Local tone](#local-tone-and-edge-aware-filters)): the fitted strengths are kept, evaluated on an edge-aware base.
 
 ## Checking
 

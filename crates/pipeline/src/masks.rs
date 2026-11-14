@@ -196,7 +196,7 @@ impl LocalOp {
         }
         let a = &c.adjust;
         let basic = Basic { exposure: 0.0, contrast: a.contrast, highlights: a.highlights, shadows: a.shadows, whites: a.whites, blacks: a.blacks };
-        let tone = (basic != Basic::default()).then(|| tone::basic(&basic));
+        let tone = (basic != Basic::default()).then(|| tone::basic_pointwise(&basic));
         Some(LocalOp {
             index,
             gain: 2f32.powf(a.exposure),

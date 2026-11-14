@@ -10,10 +10,13 @@ use crate::Error;
 pub const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 pub const NS_XML: &str = "http://www.w3.org/XML/1998/namespace";
 pub const NS_CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
+/// Lumen's own properties, which Camera Raw does not have (the LUT, Glow).
+pub const NS_LUMEN: &str = "https://github.com/FrancescoNicotra/lightphoto/ns/1.0/";
 
 /// Prefixes used when writing a namespace the source packet did not declare.
 const WELL_KNOWN: &[(&str, &str)] = &[
     ("crs", NS_CRS),
+    ("lumen", NS_LUMEN),
     ("crd", "http://ns.adobe.com/camera-raw-defaults/1.0/"),
     ("xmp", "http://ns.adobe.com/xap/1.0/"),
     ("tiff", "http://ns.adobe.com/tiff/1.0/"),

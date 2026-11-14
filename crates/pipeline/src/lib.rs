@@ -3,11 +3,12 @@
 //!
 //! ```text
 //! linear ProPhoto (white balanced) ─ straighten/crop
-//!   ─ calibration ─ exposure ─ shoulder (raw)
-//!   → Melissa: profile curve ─ profile RGB table ─ Basic tone ─ parametric
+//!   ─ calibration ─ exposure ─ highlight recovery (raw) ─ shoulder (raw)
+//!   → Melissa: profile curve ─ profile RGB table ─ Contrast
+//!     ─ local Highlights/Shadows ─ Whites/Blacks ─ parametric
 //!     ─ point curves ─ shadow tint                                  (pass A)
 //!   → local corrections (masks): point-wise sliders
-//!   → colour NR ─ Texture/Clarity ─ Dehaze ─ sharpening
+//!   → colour NR ─ Texture/Clarity ─ Dehaze ─ Glow ─ sharpening
 //!     ─ local Texture/Clarity/Dehaze/Sharpness ─ vignette           (spatial)
 //!   → HSL ─ vibrance/saturation ─ colour grading ─ .cube LUT        (pass B)
 //!   → display-referred linear ProPhoto; grain is added after resizing
@@ -16,12 +17,14 @@
 pub mod acr3;
 pub mod adobe;
 pub mod colour;
+pub mod edge;
 pub mod gamma;
 pub mod geometry;
 pub mod local;
 pub mod masks;
 pub mod stages;
 pub mod tone;
+pub mod tonemap;
 
 use rayon::prelude::*;
 
@@ -115,7 +118,12 @@ pub struct Pipeline {
     look_table: Option<HueSatMap>,
     profile_table: Option<TableOp>,
     preset_table: Option<TableOp>,
+    /// Contrast: the part of Basic before the local Highlights/Shadows.
+    contrast: Lut1,
+    /// Whites/Blacks, parametric curve and master point curve.
     tone: Lut1,
+    /// Highlights and Shadows, applied locally (see [`tonemap`]).
+    local_tone: tonemap::LocalTone,
     channels: [Lut1; 3],
     colour: ColourOps,
     space: ColourSpace,
@@ -172,7 +180,8 @@ impl Pipeline {
         }
         let preset_table = s.rgb_table.as_ref().map(|t| TableOp::new(t, 1.0));
 
-        let tone = tone::basic(&s.basic).then(&tone::parametric(&s.parametric)).then(&tone::spline(&s.curves.master));
+        let contrast = tone::contrast(&s.basic);
+        let tone = tone::ends(&s.basic).then(&tone::parametric(&s.parametric)).then(&tone::spline(&s.curves.master));
         let channels = [&s.curves.red, &s.curves.green, &s.curves.blue].map(tone::spline);
 
         if s.presence.texture != 0.0 || s.presence.clarity != 0.0 || s.presence.dehaze != 0.0 {
@@ -197,6 +206,8 @@ impl Pipeline {
             look_table,
             profile_table,
             preset_table,
+            local_tone: tonemap::LocalTone { highlights: s.basic.highlights, shadows: s.basic.shadows },
+            contrast,
             tone,
             channels,
             colour: ColourOps::new(&s.hsl, s.presence.vibrance, s.presence.saturation, &s.color_grade),
@@ -326,6 +337,7 @@ impl Pipeline {
             detail: s.detail.clone(),
             local: [p.texture, p.clarity, p.dehaze],
             vignette: [e.vignette_amount, e.vignette_midpoint, e.vignette_roundness, e.vignette_feather],
+            glow: e.glow,
         };
         if cache.spatial.as_ref().is_none_or(|(k, _)| *k != key) {
             let img = self.spatial_stage(toned.img.clone(), working.px, &toned.weights);
@@ -415,7 +427,21 @@ impl Pipeline {
     /// Linear → Melissa: profile, tone and the point-wise part of the masks.
     fn tone_stage(&self, mut img: Image, exposure: f32, stage: &ProfileStage, weights: &[Vec<f32>]) -> Image {
         let gain = 2f32.powf(exposure);
-        img.pixels.par_iter_mut().for_each(|p| *p = self.pass_a(*p, gain, stage));
+        let t = &self.local_tone;
+        let recover = self.kind == SourceKind::Raw && t.highlights < 0.0;
+        if t.is_identity() {
+            img.pixels.par_iter_mut().for_each(|p| *p = self.pass_a2(self.pass_a1(self.pass_a0(*p, gain, stage), stage)));
+        } else {
+            if recover {
+                img.pixels.par_iter_mut().for_each(|p| *p = self.pass_a0(*p, gain, stage));
+                t.recover(&mut img);
+                img.pixels.par_iter_mut().for_each(|p| *p = self.pass_a1(*p, stage));
+            } else {
+                img.pixels.par_iter_mut().for_each(|p| *p = self.pass_a1(self.pass_a0(*p, gain, stage), stage));
+            }
+            t.apply(&mut img);
+            img.pixels.par_iter_mut().for_each(|p| *p = self.pass_a2(*p));
+        }
         let locals: Vec<(&masks::LocalOp, &Vec<f32>)> = self.locals.iter().zip(weights).collect();
         if !locals.is_empty() {
             img.pixels.par_iter_mut().enumerate().for_each(|(i, p)| {
@@ -439,6 +465,7 @@ impl Pipeline {
         if s.presence.dehaze != 0.0 {
             local::dehaze(&mut img, s.presence.dehaze);
         }
+        local::glow(&mut img, s.effects.glow);
         let d = &s.detail;
         local::sharpen(&mut img, d.sharpness, d.sharpen_radius, d.sharpen_detail, d.sharpen_edge_masking, px);
         for (op, w) in self.locals.iter().zip(weights) {
@@ -458,12 +485,19 @@ impl Pipeline {
     /// The point-wise part of the pipeline for one pixel (no spatial
     /// operations): white-balanced linear ProPhoto → display linear ProPhoto.
     pub fn point(&self, p: [f32; 3], exposure: f32) -> [f32; 3] {
-        self.pass_b(self.pass_a(p, 2f32.powf(exposure), &ProfileStage::default()))
+        let stage = ProfileStage::default();
+        let t = &self.local_tone;
+        let mut lin = self.pass_a0(p, 2f32.powf(exposure), &stage);
+        if self.kind == SourceKind::Raw {
+            lin = t.recover_point(lin);
+        }
+        self.pass_b(self.pass_a2(t.point(self.pass_a1(lin, &stage))))
     }
 
-    /// Linear → Melissa, with everything up to the curves. The profile part
-    /// follows the DNG SDK: HueSatMap, exposure, LookTable, tone curve.
-    fn pass_a(&self, p: [f32; 3], gain: f32, stage: &ProfileStage) -> [f32; 3] {
+    /// The linear part of pass A: calibration, HueSatMap, exposure (the
+    /// highlight recovery acts on its output). The profile part follows the
+    /// DNG SDK: HueSatMap, exposure, LookTable, tone curve.
+    fn pass_a0(&self, p: [f32; 3], gain: f32, stage: &ProfileStage) -> [f32; 3] {
         let mut p = match &self.matrix {
             Some(m) => color::apply(m, p),
             None => p,
@@ -471,8 +505,13 @@ impl Pipeline {
         if let Some(map) = &stage.hue_sat {
             p = map.apply(p.map(|v| v.max(0.0)));
         }
-        p = p.map(|v| v * gain);
-        p = match self.kind {
+        p.map(|v| v * gain)
+    }
+
+    /// Linear → Melissa, from the shoulder to Contrast (the local
+    /// Highlights/Shadows act on its output).
+    fn pass_a1(&self, p: [f32; 3], stage: &ProfileStage) -> [f32; 3] {
+        let mut p = match self.kind {
             SourceKind::Raw => p.map(tone::shoulder),
             SourceKind::Rendered => p.map(|v| v.clamp(0.0, 1.0)),
         };
@@ -490,6 +529,11 @@ impl Pipeline {
         if let Some(t) = &self.preset_table {
             e = t.apply(e.map(gamma::eotf)).map(|v| gamma::oetf(v.clamp(0.0, 1.0)));
         }
+        e.map(|v| self.contrast.get(v))
+    }
+
+    /// Whites/Blacks, parametric and point curves, shadow tint.
+    fn pass_a2(&self, mut e: [f32; 3]) -> [f32; 3] {
         e = std::array::from_fn(|c| self.channels[c].get(self.tone.get(e[c])));
         let tint = self.settings.calibration.shadow_tint;
         if tint != 0.0 {

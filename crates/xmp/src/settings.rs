@@ -3,7 +3,7 @@
 //! A preset is *partial*: it only overrides the keys it contains, so
 //! settings are built as `DevelopSettings::default()` + `apply(preset)`.
 
-use crate::packet::{Props, Value, NS_CRS};
+use crate::packet::{Props, Value, NS_CRS, NS_LUMEN};
 use crate::look_table::{find_look_table, LookTable};
 use crate::rgb_table::RgbTable;
 use crate::Error;
@@ -206,6 +206,8 @@ pub struct Effects {
     pub vignette_midpoint: f32,
     pub vignette_roundness: f32,
     pub vignette_feather: f32,
+    /// Glow, 0..100: a Lumen setting (`lumen:Glow`), not in Camera Raw.
+    pub glow: f32,
 }
 
 impl Default for Effects {
@@ -218,6 +220,7 @@ impl Default for Effects {
             vignette_midpoint: 50.0,
             vignette_roundness: 0.0,
             vignette_feather: 50.0,
+            glow: 0.0,
         }
     }
 }
@@ -448,6 +451,15 @@ scalar_keys! {
     "CropAngle" => crop.angle;
 }
 
+/// Settings in Lumen's namespace ([`NS_LUMEN`]), all 0 by default.
+pub fn lumen_scalars_mut(s: &mut DevelopSettings) -> Vec<(&'static str, &mut f32)> {
+    vec![("Glow", &mut s.effects.glow)]
+}
+
+pub fn lumen_scalars(s: &DevelopSettings) -> Vec<(&'static str, f32)> {
+    vec![("Glow", s.effects.glow)]
+}
+
 const CURVE_KEYS: [&str; 4] = ["ToneCurvePV2012", "ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"];
 
 impl DevelopSettings {
@@ -480,6 +492,11 @@ impl DevelopSettings {
     fn apply_without_tables(&mut self, props: &Props) {
         for (key, field) in scalars_mut(self) {
             if let Some(v) = props.crs(key).and_then(Value::as_f32) {
+                *field = v;
+            }
+        }
+        for (key, field) in lumen_scalars_mut(self) {
+            if let Some(v) = props.get(NS_LUMEN, key).and_then(Value::as_f32) {
                 *field = v;
             }
         }
@@ -550,6 +567,15 @@ impl DevelopSettings {
         }
         for (key, v) in scalars(self) {
             props.set_crs(key, num(v));
+        }
+        // Lumen's own keys only when set, so sidecars of photos that do not
+        // use them stay plain Camera Raw.
+        for (key, v) in lumen_scalars(self) {
+            if v != 0.0 {
+                props.set(NS_LUMEN, key, num(v));
+            } else {
+                props.remove(NS_LUMEN, key);
+            }
         }
         props.set_crs("HasCrop", Value::Text(if self.crop.has_crop { "True" } else { "False" }.into()));
         crate::masks::write_corrections(&self.masks, props);
@@ -663,13 +689,16 @@ impl DevelopSettings {
             profile.push(("RGBTable".into(), fmt_table(t)));
         }
 
+        let mut effects = pick(&["GrainAmount", "GrainSize", "GrainFrequency", "PostCropVignetteAmount", "PostCropVignetteMidpoint", "PostCropVignetteRoundness", "PostCropVignetteFeather"]);
+        effects.push(("Glow (Lumen)".into(), fmt_num(self.effects.glow)));
+
         vec![
             ("Basic", basic),
             ("Tone curve", curves),
             ("HSL / Color mixer", hsl),
             ("Color grading", grading),
             ("Detail", pick(&["Sharpness", "SharpenRadius", "SharpenDetail", "SharpenEdgeMasking", "LuminanceSmoothing", "ColorNoiseReduction", "ColorNoiseReductionDetail", "ColorNoiseReductionSmoothness"])),
-            ("Effects", pick(&["GrainAmount", "GrainSize", "GrainFrequency", "PostCropVignetteAmount", "PostCropVignetteMidpoint", "PostCropVignetteRoundness", "PostCropVignetteFeather"])),
+            ("Effects", effects),
             ("Calibration", pick(&["ShadowTint", "RedHue", "RedSaturation", "GreenHue", "GreenSaturation", "BlueHue", "BlueSaturation"])),
             ("Profile", profile),
         ]
@@ -705,4 +734,33 @@ fn fmt_table(t: &RgbTable) -> String {
         "{}D x {} divisions, {:?} primaries, {:?} gamma, gamut {:?}, amount {}..{}",
         t.dimensions, t.divisions, t.primaries, t.gamma, t.gamut, t.min_amount, t.max_amount
     )
+}
+
+#[cfg(test)]
+mod lumen_keys {
+    use super::*;
+
+    #[test]
+    fn glow_round_trips_in_its_own_namespace() {
+        let mut s = DevelopSettings::default();
+        let mut props = Props::default();
+        s.write_into(&mut props);
+        assert!(props.get(NS_LUMEN, "Glow").is_none(), "not written when unused");
+        s.effects.glow = 35.0;
+        s.write_into(&mut props);
+        assert_eq!(props.get(NS_LUMEN, "Glow").and_then(Value::as_f32), Some(35.0));
+        assert!(props.crs("Glow").is_none());
+        assert_eq!(DevelopSettings::from_props(&props).unwrap().effects.glow, 35.0);
+        // Through the XML text of a sidecar, with its own prefix.
+        let packet = crate::XmpPacket { props: props.clone(), ..Default::default() };
+        let xml = packet.to_xml();
+        assert!(xml.contains("xmlns:lumen=") && xml.contains("Glow"), "{xml}");
+        let back = crate::XmpPacket::parse(&xml).unwrap();
+        assert_eq!(DevelopSettings::from_props(&back.props).unwrap().effects.glow, 35.0);
+        // Back to 0: removed, so an older value does not come back.
+        s.effects.glow = 0.0;
+        s.write_into(&mut props);
+        assert!(props.get(NS_LUMEN, "Glow").is_none());
+        assert_eq!(DevelopSettings::from_props(&props).unwrap().effects.glow, 0.0);
+    }
 }

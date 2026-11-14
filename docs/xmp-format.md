@@ -110,7 +110,7 @@ That is why presets are applied in the raw pipeline. The `.cube` export of a par
 
 - RAW files: `name.xmp` next to the photo, as Lightroom does. JPEG/PNG/TIFF: `name.jpg.xmp` (Lightroom writes their settings inside the file, which Lumen never modifies).
 - Existing sidecars are updated in place: other namespaces and unknown keys are kept.
-- The LUT applied in the app is stored in Lumen's own namespace, `https://github.com/FrancescoNicotra/lightphoto/ns/1.0/` (`lumen:LUT` with the path, `lumen:LUTAmount`); other programs ignore it.
+- The LUT applied in the app is stored in Lumen's own namespace, `https://github.com/FrancescoNicotra/lightphoto/ns/1.0/` (`lumen:LUT` with the path, `lumen:LUTAmount`), and so is the Glow slider (`lumen:Glow`, 0..100, written only when not 0); other programs ignore them.
 
 ## 8. Local corrections (masks)
 

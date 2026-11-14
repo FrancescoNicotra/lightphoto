@@ -54,8 +54,8 @@ pub struct AppliedPreset {
     pub result: DevelopSettings,
 }
 
-/// Namespace of the app's own sidecar properties (the LUT).
-pub const NS_LUMEN: &str = "https://github.com/FrancescoNicotra/lightphoto/ns/1.0/";
+/// Namespace of the app's own sidecar properties (the LUT, Glow).
+pub use xmp::NS_LUMEN;
 
 impl Edit {
     /// Camera Raw's defaults for the kind of source: raw files get the

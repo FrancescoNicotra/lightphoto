@@ -12,7 +12,7 @@ mod settings;
 use std::path::Path;
 
 pub use container::extract_xmp;
-pub use packet::{Prop, Props, Value, XmpPacket, NS_CRS, NS_RDF};
+pub use packet::{Prop, Props, Value, XmpPacket, NS_CRS, NS_LUMEN, NS_RDF};
 pub use look_table::LookTable;
 pub use rgb_table::RgbTable;
 pub use settings::*;
