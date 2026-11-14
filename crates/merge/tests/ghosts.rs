@@ -180,3 +180,38 @@ fn levels_are_ordered() {
     let none = prepare(sources, &MergeOptions { align: false, ..MergeOptions::default() }, &Control::default()).unwrap();
     assert!(none.ghosts.is_none());
 }
+
+/// The merge dialog changes the level after preparing (no new decoding):
+/// the result is the one `prepare` gives with that level, and the same
+/// after merging at full size (up to the order of parallel sums: a few
+/// pixels differ by 2·10⁻⁷); the auto crop toggles the same way.
+#[test]
+fn level_and_crop_change_after_preparing() {
+    let scene = moving_scene(51);
+    let sources = memory_sources(&scene, &specs(true), W, H);
+    let opts = MergeOptions { align: true, deghost: Deghost::None, ..MergeOptions::default() };
+    let mut later = prepare(sources.clone(), &opts, &Control::default()).unwrap();
+    assert!(later.ghosts.is_none() && later.crop.is_none());
+    later.set_deghost(Deghost::Medium);
+    later.set_auto_crop(true);
+    let direct = prepare(sources, &MergeOptions { deghost: Deghost::Medium, auto_crop: true, ..opts }, &Control::default()).unwrap();
+    let (a, b) = (later.ghosts.as_ref().unwrap(), direct.ghosts.as_ref().unwrap());
+    assert_eq!(a.motion, b.motion);
+    assert_eq!(a.regions, b.regions);
+    assert_eq!(later.crop, direct.crop);
+    assert!(later.crop.is_some());
+    // The preview: upright, with an overlay of its own size.
+    let (rgb, overlay) = later.render_preview(&Default::default());
+    let overlay = overlay.expect("ghosts on");
+    assert_eq!(overlay.len(), (rgb.width() * rgb.height()) as usize);
+    assert!(overlay.iter().any(|&v| v > 0.5));
+    // Off again: no ghosts, no overlay.
+    later.set_deghost(Deghost::None);
+    assert!(later.ghosts.is_none() && later.render_preview(&Default::default()).1.is_none());
+    later.set_deghost(Deghost::Medium);
+    let (x, y) = (later.merge(&Control::default()).unwrap(), direct.merge(&Control::default()).unwrap());
+    let worst = x.image.pixels.iter().zip(&y.image.pixels).flat_map(|(p, q)| (0..3).map(move |c| (p[c] - q[c]).abs() / q[c].abs().max(1e-3))).fold(0.0f32, f32::max);
+    let differ = x.image.pixels.iter().zip(&y.image.pixels).filter(|(p, q)| p != q).count();
+    eprintln!("worst relative difference {worst}, {differ} pixels differ");
+    assert!(worst < 1e-4, "{worst}");
+}

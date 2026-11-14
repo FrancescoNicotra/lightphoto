@@ -95,6 +95,10 @@ pub enum Step {
     Panel(String),
     Tab(String, usize),
     ExportDialog(bool),
+    /// Open the HDR merge dialog with these options, or change them if it
+    /// is open; `None`: press Merge.
+    Merge(Option<crate::merge_ui::Options>),
+    MergeCancel,
     Export,
     Photo(isize),
     Open(usize),
@@ -163,7 +167,7 @@ impl Script {
         }
         self.steps.pop_front();
         // Let panel animations finish before the next screenshot.
-        let ms = if matches!(cmd, "panel" | "tab" | "exportdialog" | "closedialog" | "compare" | "crop" | "cropdone") { 600 } else { 50 };
+        let ms = if matches!(cmd, "panel" | "tab" | "exportdialog" | "closedialog" | "compare" | "crop" | "cropdone" | "merge") { 600 } else { 50 };
         self.pause_until = Instant::now() + Duration::from_millis(ms);
         eprintln!("script: {line}");
         let arg = rest.join(" ");
@@ -188,6 +192,21 @@ impl Script {
             "panel" => Step::Panel(arg),
             "tab" if rest.len() == 2 => Step::Tab(rest[0].into(), rest[1].parse().unwrap_or(0)),
             "exportdialog" => Step::ExportDialog(true),
+            // merge [none|low|medium|high] [noalign] [crop] [ghosts] · merge go · merge cancel
+            "merge" if arg == "go" => Step::Merge(None),
+            "merge" if arg == "cancel" => Step::MergeCancel,
+            "merge" => {
+                let mut o = crate::merge_ui::Options::default();
+                for w in &rest {
+                    match *w {
+                        "noalign" => o.align = false,
+                        "crop" => o.auto_crop = true,
+                        "ghosts" => o.show_ghosts = true,
+                        level => o.deghost = level.parse().unwrap_or(o.deghost),
+                    }
+                }
+                Step::Merge(Some(o))
+            }
             "closedialog" => Step::ExportDialog(false),
             "export" => Step::Export,
             "open" => Step::Open(arg.parse().unwrap_or(0)),

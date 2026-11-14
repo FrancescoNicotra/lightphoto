@@ -8,6 +8,8 @@ let (merged, written) = merge::merge_hdr(sources, None, &MergeOptions::default()
 // written.path == "<folder>/<first>-HDR.dng"
 ```
 
+In the app: **Photo ▸ Merge to HDR** (⌃H), a dialog with a preview and the options, then a background merge ([app.md](app.md#hdr-merge)). `Prepared::set_deghost` and `Prepared::set_auto_crop` let it change those options from the shots already in memory, and `Prepared::render_preview` gives the upright preview with its ghost overlay.
+
 ```text
 lumen-cli hdr a.RW2 b.RW2 c.RW2 [-o out.dng] [--no-align] [--deghost none|low|medium|high]
               [--auto-crop] [--uncompressed] [--timings] [--ghost-mask m.png] [--no-adobe]
@@ -155,6 +157,5 @@ Plan targets: alignment < 2 s, total < 8 s. Memory: the peak of **live heap** is
 
 ## Not yet done
 
-- Auto tone on the merge (needs local Highlights/Shadows, F0).
-- The app: menu, dialog with preview, background merge (F5).
+- Auto tone on the merge (the local Highlights/Shadows it needs are done: [pipeline.md](pipeline.md#local-tone-and-edge-aware-filters)).
 - Verification on real brackets and comparison with Lightroom's merge (F6): how Adobe picks the scale, `BaselineExposure`, `LinearResponseLimit` and noise tags; tuning the thresholds.

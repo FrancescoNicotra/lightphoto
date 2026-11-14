@@ -15,6 +15,7 @@ mod i18n;
 mod icons;
 mod library;
 mod masks_ui;
+mod merge_ui;
 mod panels;
 mod script;
 mod state;

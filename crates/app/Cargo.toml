@@ -15,6 +15,7 @@ xmp.workspace = true
 lut.workspace = true
 pipeline.workspace = true
 export.workspace = true
+merge.workspace = true
 image.workspace = true
 # Default features: wgpu backend, winit (x11 + wayland on Linux), accesskit.
 eframe = { version = "0.37", features = ["persistence"] }

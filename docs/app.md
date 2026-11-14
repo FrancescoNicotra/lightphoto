@@ -16,7 +16,7 @@ The interface is in English, or in Italian when the operating system's language 
 
 | Area | Content |
 |---|---|
-| Menu | **File**: Open folder (⌘O / Ctrl+O), Open file, Preset folder, Load LUT, Save settings (⌘S / Ctrl+S), Export (⇧⌘E / Ctrl+Shift+E). **Edit**: Undo, Redo, Copy settings (⇧⌘C / Ctrl+Shift+C), Paste settings (⇧⌘V / Ctrl+Shift+V), Select all (⌘A / Ctrl+A), Reset all. **View**: Fit, 100%, Before/After, single / split / side-by-side view. **Tools**: Crop & straighten (R), Masks (M), White balance picker (W), Auto tone |
+| Menu | **File**: Open folder (⌘O / Ctrl+O), Open file, Preset folder, Load LUT, Save settings (⌘S / Ctrl+S), Export (⇧⌘E / Ctrl+Shift+E). **Edit**: Undo, Redo, Copy settings (⇧⌘C / Ctrl+Shift+C), Paste settings (⇧⌘V / Ctrl+Shift+V), Select all (⌘A / Ctrl+A), Reset all. **Photo**: Merge to HDR (⌃H / Ctrl+H, with 2–9 photos selected). **View**: Fit, 100%, Before/After, single / split / side-by-side view. **Tools**: Crop & straighten (R), Masks (M), White balance picker (W), Auto tone |
 | Left | two tabs. **Presets**: presets of the chosen folder (`.xmp`, "mobile" `.dng`, `.cube`/`.3dl`), grouped by preset group or sub-folder, with search, each with a thumbnail of the open photo developed with it. Hovering a preset previews it; a click applies it to the open photo, or to every selected photo |
 | Centre | the photo, with a hand cursor: drag (or scroll with two fingers) to move it when it is larger than the view. **Zoom** around the cursor with a trackpad pinch, Alt + wheel on Windows / ⌥ Option + wheel on macOS, or Ctrl/⌘ + wheel; or with the zoom control of the toolbar above (Fit, −, the percentage with 25–400%, +), or `Z` for fit/100%. The toolbar also has icons (names in the tooltips) for Before and the three comparison views; the **tool strip** on its left has the tools ([Tools](#tools)) |
 | Left, **Masks** tab (`M`) | local corrections: see [Masks](#masks) |
@@ -123,6 +123,14 @@ Photos edited in a batch (preset or paste on a selection) are saved immediately.
 
 Dialog with size (original, long edge, percentage, box), format JPEG (quality) / 16-bit PNG / 16-bit TIFF, output sharpening, file name template (`{name}`, `{preset}`, `{size}`) and folder (the photo's own when none is chosen). With several photos selected it exports all of them. A background thread decodes and develops each photo at full resolution with [`export`](../crates/export) (Lanczos3, sRGB ICC profile, EXIF); the status bar shows the progress. The dialog's settings, the photo folder and the preset folder are remembered.
 
+## HDR merge
+
+**Photo ▸ Merge to HDR** (⌃H / Ctrl+H on every platform, as in Lightroom: ⌘H hides apps on macOS) merges the 2–9 selected photos of a bracket with the [`merge`](../crates/merge) crate ([merge.md](merge.md)). With fewer or more photos selected the menu item is disabled and says why.
+
+- **Dialog** ([`merge_ui.rs`](../crates/app/src/merge_ui.rs)): a session thread decodes the shots at half size, aligns them, works out their exposures and the ghosts, and keeps them in memory; the dialog shows its progress, then a preview of the merge developed with default settings, the shots with their EV, the reference (★) and how each was aligned, and the warnings (same exposure, missing EXIF, ISO spread…). Options: Auto align, Auto crop (an editable crop, drawn on the preview), Ghost removal None / Low / Medium / High, Show ghost overlay (the regions taken from a single shot, in red). Changing ghost removal or the crop only redoes that step and the preview, from the shots in memory; turning alignment on or off prepares again.
+- **Merge** closes the dialog and runs the full-resolution merge in the background: the status bar shows the stage and its progress, with **×** to cancel (no file is left). Editing other photos goes on meanwhile: the render worker is not involved. The result, `<first>-HDR.dng` next to the first shot (`-HDR-2`… if taken), joins the folder and opens.
+- **Errors** (different cameras or sensors, files that are not RAW or are already merges, decoding errors…) are shown in the dialog, whose Merge button stays disabled; errors and warnings are in the interface language.
+
 ## Scripted runs
 
 To check the interface without clicking (and to remake the documentation's screenshots), `LUMEN_SCRIPT` runs a sequence of steps separated by `;` or new lines; the list is in [`script.rs`](../crates/app/src/script.rs). Example:
@@ -131,6 +139,8 @@ To check the interface without clicking (and to remake the documentation's scree
 LUMEN_SCRIPT="wait; preset Dreamy; wait; amount 50; wait; shot amount.png; select all; copy; paste; exportdir /tmp/out; export; wait; quit" \
   cargo run --release -p app -- samples/pixls --presets samples
 ```
+
+For the HDR merge: `merge [none|low|medium|high] [noalign] [crop] [ghosts]` opens the dialog on the selected photos with those options (or changes them if it is open), `merge go` presses Merge, `merge cancel` closes it; `wait` waits for the preview and for the merge.
 
 With a script running the app prints the time of each render and each exported file on stderr (not visible in Windows release builds, which have no console).
 

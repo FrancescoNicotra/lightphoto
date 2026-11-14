@@ -75,13 +75,21 @@ pub fn xmp_packet(crop: Option<CropRect>) -> String {
 /// The embedded preview: the written data developed with the default
 /// settings (plus the crop), in sensor orientation, ≤ 1024 px.
 pub fn render_preview(data: &Image, reference: &Capture, baseline_exposure: f64, crop: Option<CropRect>, adobe_profiles: &AdobeProfiles) -> RgbImage {
-    let mut info = PhotoInfo { orientation: Orientation::Normal, baseline_exposure, ..reference.info.clone() };
+    render(data, reference, baseline_exposure, crop, adobe_profiles, false)
+}
+
+/// As [`render_preview`], turned upright by the shots' EXIF orientation
+/// when `oriented` (for showing it; the DNG's own preview is stored in
+/// sensor orientation).
+pub fn render(data: &Image, reference: &Capture, baseline_exposure: f64, crop: Option<CropRect>, adobe_profiles: &AdobeProfiles, oriented: bool) -> RgbImage {
+    let orientation = if oriented { reference.info.orientation } else { Orientation::Normal };
+    let mut info = PhotoInfo { orientation, baseline_exposure, ..reference.info.clone() };
     if let Some(r) = &mut info.raw {
         r.float = true;
     }
     let mut photo = Photo {
         info,
-        data: data.downscale(raw::dng_write::PREVIEW_SIZE as usize),
+        data: data.downscale(raw::dng_write::PREVIEW_SIZE as usize).oriented(orientation),
         color: ColorSource::Camera(Box::new(CameraData { profile: reference.profile.clone(), as_shot_neutral: reference.as_shot_neutral })),
     };
     let mut settings = DevelopSettings::default();

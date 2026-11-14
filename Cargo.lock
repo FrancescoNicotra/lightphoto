@@ -233,6 +233,7 @@ dependencies = [
  "export",
  "image",
  "lut",
+ "merge",
  "pipeline",
  "raw",
  "rfd",
