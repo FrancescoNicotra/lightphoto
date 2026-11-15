@@ -194,10 +194,10 @@ mod tests {
         let t = Transform([[1.01, 0.02, 3.0], [-0.015, 0.99, -2.0], [1e-5, -2e-5, 1.0]]);
         let i = t.inverse().unwrap();
         let id = t.compose(&i);
-        for r in 0..3 {
-            for c in 0..3 {
+        for (r, row) in id.0.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
                 let e = if r == c { 1.0 } else { 0.0 };
-                assert!((id.0[r][c] - e).abs() < 1e-12);
+                assert!((v - e).abs() < 1e-12);
             }
         }
         let (x, y) = t.apply(100.0, 50.0);
