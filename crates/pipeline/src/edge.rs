@@ -1,4 +1,5 @@
-//! Building blocks of the spatial filters: box and Gaussian blurs, the
+//! Building blocks of the spatial filters: box and Gaussian blurs (exact
+//! for small radii), separable convolution, the
 //! edge-aware **guided filter** (He, Sun and Tang, 2010; the fast version
 //! of 2015 computes its coefficients at a lower resolution), a min filter
 //! and resampling of single planes.
@@ -26,6 +27,48 @@ pub fn blur(plane: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         box_pass(&mut a, &mut tmp, w, h, r);
     }
     a
+}
+
+/// Gaussian blur with the requested sigma. Small sigmas use the exact
+/// kernel (three box blurs cannot go below about 1.4 px); large ones the
+/// faster box approximation, [`blur`].
+pub fn gauss(plane: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    if sigma < 0.2 || w == 0 || h == 0 {
+        return plane.to_vec();
+    }
+    if sigma > 2.5 {
+        return blur(plane, w, h, sigma);
+    }
+    let r = (3.0 * sigma).ceil() as isize;
+    let mut kernel: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let sum: f32 = kernel.iter().sum();
+    kernel.iter_mut().for_each(|k| *k /= sum);
+    let taps: Vec<(isize, f32)> = (-r..=r).zip(kernel).collect();
+    separable(plane, w, h, &taps)
+}
+
+/// Convolves rows and columns with the same taps (offset, weight); edges clamp.
+pub fn separable(plane: &[f32], w: usize, h: usize, taps: &[(isize, f32)]) -> Vec<f32> {
+    let mut a = vec![0.0f32; w * h];
+    let mut t = vec![0.0f32; w * h];
+    conv_rows(plane, &mut a, w, taps);
+    transpose(&a, &mut t, w, h);
+    conv_rows(&t, &mut a, h, taps);
+    transpose(&a, &mut t, h, w);
+    t
+}
+
+fn conv_rows(src: &[f32], dst: &mut [f32], w: usize, taps: &[(isize, f32)]) {
+    let reach = taps.iter().map(|t| t.0.unsigned_abs()).max().unwrap_or(0);
+    dst.par_chunks_mut(w).zip(src.par_chunks(w)).for_each(|(out, row)| {
+        for (x, o) in out.iter_mut().enumerate() {
+            *o = if x >= reach && x + reach < w {
+                taps.iter().map(|&(d, k)| row[(x as isize + d) as usize] * k).sum()
+            } else {
+                taps.iter().map(|&(d, k)| row[(x as isize + d).clamp(0, w as isize - 1) as usize] * k).sum()
+            };
+        }
+    });
 }
 
 /// Mean over the (2r+1)² window around each pixel, edges clamped.

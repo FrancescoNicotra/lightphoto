@@ -96,3 +96,50 @@ fn matches_lightroom_on_the_camera_jpeg() {
     };
     assert!(de < limit, "{de}");
 }
+
+/// Noise reduction on a real photo with known added noise (luminance and
+/// colour, uniform in the square-root domain, as sensor noise roughly is):
+/// the result must be clearly closer to the clean photo than the noisy one.
+/// Set `LUMEN_TEST_OUT` to a folder to save the three images for a look.
+#[test]
+fn denoise_recovers_a_noisy_photo() {
+    use pipeline::detail::{denoise, measure, Noise};
+    let clean = Photo::load(test_samples::gx80().camera_jpeg, &DecodeOptions::default()).unwrap().to_working(None);
+    let hash = |i: usize, k: u32| {
+        let mut x = (i as u32).wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B);
+        x ^= x >> 15;
+        x = x.wrapping_mul(0x2C1B_3C6D);
+        x ^= x >> 12;
+        (x & 0xFFFF) as f32 / 32767.5 - 1.0
+    };
+    let mut noisy = clean.clone();
+    for (i, p) in noisy.pixels.iter_mut().enumerate() {
+        let common = hash(i, 1) * 0.05;
+        *p = std::array::from_fn(|c| (p[c].max(0.0).sqrt() + common + hash(i, 2 + c as u32) * 0.04).max(0.0).powi(2));
+    }
+    let mut out = noisy.clone();
+    let n = Noise { luminance: 50.0, luminance_detail: 50.0, luminance_contrast: 0.0, color: 50.0, color_detail: 50.0, color_smoothness: 50.0 };
+    denoise(&mut out, &n, 1.0, measure(&noisy, 1.0));
+
+    // PSNR on square-root values, close to how the eye weighs the error.
+    let psnr = |img: &Image| {
+        let mse = img.pixels.iter().zip(&clean.pixels).flat_map(|(a, b)| (0..3).map(move |c| (a[c].max(0.0).sqrt() - b[c].max(0.0).sqrt()).powi(2) as f64)).sum::<f64>()
+            / (img.pixels.len() * 3) as f64;
+        -10.0 * mse.log10()
+    };
+    let (before, after) = (psnr(&noisy), psnr(&out));
+    eprintln!("PSNR noisy {before:.2} dB, denoised {after:.2} dB");
+    // Foliage everywhere is a hard case: fine texture at the noise's level.
+    assert!(after > before + 2.0, "{before} -> {after}");
+
+    if let Some(dir) = std::env::var_os("LUMEN_TEST_OUT") {
+        let (w, h) = (480.min(clean.width), 360.min(clean.height));
+        let (x0, y0) = ((clean.width - w) / 2, (clean.height - h) / 2);
+        for (name, img) in [("clean", &clean), ("noisy", &noisy), ("denoised", &out)] {
+            let crop = img.crop(x0, y0, w, h);
+            let buf = raw::encode_srgb8(&crop, 0.0);
+            let path = std::path::PathBuf::from(&dir).join(format!("nr-{name}.png"));
+            image::RgbImage::from_raw(crop.width as u32, crop.height as u32, buf).unwrap().save(path).unwrap();
+        }
+    }
+}

@@ -1,5 +1,5 @@
-//! Spatial operations: Texture, Clarity, Dehaze, Glow, sharpening, colour
-//! noise reduction, vignette and grain. They run on encoded (Melissa) values, with
+//! Spatial operations: Texture, Clarity, Dehaze, Glow, vignette and grain
+//! (noise reduction and sharpening are in [`crate::detail`]). They run on encoded (Melissa) values, with
 //! radii given in pixels of the full-size image and scaled to the image
 //! actually being processed.
 
@@ -165,58 +165,6 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Unsharp mask on luma. `amount` is Sharpening 0..150, `radius` 0.5..3 px,
-/// `detail` 0..100 (low values limit halos), `masking` 0..100 (high values
-/// only sharpen edges).
-pub fn sharpen(img: &mut Image, amount: f32, radius: f32, detail: f32, masking: f32, px: f32) {
-    let sigma = radius * px;
-    if amount <= 0.0 || sigma < 0.3 {
-        return;
-    }
-    let (w, h) = (img.width, img.height);
-    let y = plane(img, luma);
-    let base = blur(&y, w, h, sigma);
-    let k = amount / 100.0 * 1.2;
-    let limit = 0.02 + detail / 100.0 * 0.2;
-    let edge_threshold = masking / 100.0 * 0.08;
-    let deltas: Vec<f32> = (0..w * h)
-        .into_par_iter()
-        .map(|i| {
-            let d = (y[i] - base[i]).clamp(-limit, limit);
-            let mask = if edge_threshold > 0.0 {
-                let (x, yy) = (i % w, i / w);
-                let gx = base[yy * w + (x + 1).min(w - 1)] - base[yy * w + x.saturating_sub(1)];
-                let gy = base[(yy + 1).min(h - 1) * w + x] - base[yy.saturating_sub(1) * w + x];
-                let g = gx.hypot(gy) / sigma.max(1.0);
-                ((g - edge_threshold) / 0.02).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            k * d * mask
-        })
-        .collect();
-    img.pixels.par_iter_mut().zip(&deltas).for_each(|(p, d)| *p = p.map(|c| c + d));
-}
-
-/// Colour noise reduction (0..100): blurs chroma, keeps luma. One channel
-/// at a time, so only a few planes are alive at once.
-pub fn color_nr(img: &mut Image, amount: f32, px: f32) {
-    let sigma = amount / 100.0 * 6.0 * px;
-    if sigma < 0.5 {
-        return;
-    }
-    let (w, h) = (img.width, img.height);
-    // Luma is taken once, before any channel changes; each channel then
-    // only reads itself, so it can be replaced in place.
-    let y = plane(img, luma);
-    for c in 0..3 {
-        let ch: Vec<f32> = img.pixels.par_iter().zip(&y).map(|(p, y)| p[c] - y).collect();
-        let blurred = blur(&ch, w, h, sigma);
-        drop(ch);
-        img.pixels.par_iter_mut().zip(&blurred).zip(&y).for_each(|((p, b), y)| p[c] = y + b);
-    }
-}
-
 /// Post-crop vignette. `amount` −100..100 (negative darkens), `midpoint`,
 /// `roundness` −100..100 and `feather` 0..100 as in Lightroom.
 pub fn vignette(img: &mut Image, amount: f32, midpoint: f32, roundness: f32, feather: f32) {
@@ -306,8 +254,6 @@ mod tests {
         let mut img = Image::from_fn(50, 40, |_, _| [0.5, 0.4, 0.3]);
         let orig = img.clone();
         local_contrast(&mut img, 50.0, 50.0);
-        sharpen(&mut img, 80.0, 1.0, 50.0, 0.0, 1.0);
-        color_nr(&mut img, 50.0, 1.0);
         for (a, b) in img.pixels.iter().zip(&orig.pixels) {
             assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4), "{a:?} vs {b:?}");
         }

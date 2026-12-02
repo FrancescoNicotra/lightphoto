@@ -32,6 +32,8 @@ pub struct PanelState {
     pub grading_tab: usize,
     /// Opens this panel and closes the others (scripted runs).
     pub force_open: Option<String>,
+    /// Alt is held while Masking is dragged: show the sharpening mask.
+    pub sharpen_mask: bool,
 }
 
 pub enum PanelAction {
@@ -103,7 +105,7 @@ pub fn develop_panels(ui: &mut Ui, edit: &mut Edit, input: &PanelInput, st: &mut
     section(ui, "curve", tr("Tone curve", "Curva di viraggio"), false, f, |ui| curve(ui, edit, input, &mut st.curve_tab));
     section(ui, "hsl", tr("HSL / Color", "HSL / Colore"), false, f, |ui| hsl(ui, edit, &mut st.hsl_tab));
     section(ui, "grading", "Color grading", false, f, |ui| grading(ui, edit, &mut st.grading_tab));
-    section(ui, "detail", tr("Detail", "Dettaglio"), false, f, |ui| detail(ui, edit));
+    section(ui, "detail", tr("Detail", "Dettaglio"), false, f, |ui| detail(ui, edit, st));
     section(ui, "effects", tr("Effects", "Effetti"), false, f, |ui| effects(ui, edit));
     section(ui, "calibration", tr("Calibration", "Calibrazione"), false, f, |ui| calibration(ui, edit));
     actions
@@ -420,17 +422,27 @@ fn wheel_with_tooltip(ui: &mut Ui, w: &mut Wheel, size: f32) {
     ));
 }
 
-fn detail(ui: &mut Ui, edit: &mut Edit) {
+fn detail(ui: &mut Ui, edit: &mut Edit, st: &mut PanelState) {
     let d = &mut edit.settings.detail;
     subheading(ui, tr("Sharpening", "Nitidezza"));
     Slider::new(tr("Amount", "Fattore"), 0.0..=150.0, 40.0).show(ui, &mut d.sharpness);
     Slider::new(tr("Radius", "Raggio"), 0.5..=3.0, 1.0).decimals(1).show(ui, &mut d.sharpen_radius);
     Slider::new(tr("Detail", "Dettaglio"), 0.0..=100.0, 25.0).show(ui, &mut d.sharpen_detail);
-    Slider::new(tr("Masking", "Mascheratura"), 0.0..=100.0, 0.0).show(ui, &mut d.sharpen_edge_masking);
+    let masking = Slider::new(tr("Masking", "Mascheratura"), 0.0..=100.0, 0.0)
+        .show(ui, &mut d.sharpen_edge_masking)
+        .on_hover_text(tr("Hold Alt while dragging to see the mask: white is sharpened", "Tieni premuto Alt mentre trascini per vedere la maschera: il bianco viene reso nitido"));
+    // As in Lightroom: Alt while dragging shows what Masking spares.
+    st.sharpen_mask = masking.dragged() && ui.input(|i| i.modifiers.alt);
     subheading(ui, tr("Noise reduction", "Riduzione disturbo"));
-    Slider::new(tr("Luminance", "Luminanza"), 0.0..=100.0, 0.0)
-        .show(ui, &mut d.luminance_nr)
-        .on_hover_text(tr("Not implemented yet: the value is saved but not applied", "Non ancora implementata: il valore viene salvato ma non applicato"));
+    Slider::new(tr("Luminance", "Luminanza"), 0.0..=100.0, 0.0).show(ui, &mut d.luminance_nr);
+    ui.add_enabled_ui(d.luminance_nr > 0.0, |ui| {
+        Slider::new(tr("Lum. detail", "Dett. lum."), 0.0..=100.0, 50.0)
+            .show(ui, &mut d.luminance_nr_detail)
+            .on_hover_text(tr("Higher keeps more fine detail (and more fine noise)", "Più alto conserva più dettaglio fine (e più rumore fine)"));
+        Slider::new(tr("Lum. contrast", "Contr. lum."), 0.0..=100.0, 0.0)
+            .show(ui, &mut d.luminance_nr_contrast)
+            .on_hover_text(tr("Higher keeps more large-scale contrast (and more mottling)", "Più alto conserva più contrasto ampio (e più macchie)"));
+    });
     Slider::new(tr("Color", "Colore"), 0.0..=100.0, 25.0).show(ui, &mut d.color_nr);
     Slider::new(tr("Color detail", "Dett. colore"), 0.0..=100.0, 50.0).show(ui, &mut d.color_nr_detail);
     Slider::new(tr("Color smooth.", "Unif. colore"), 0.0..=100.0, 50.0).show(ui, &mut d.color_nr_smoothness);

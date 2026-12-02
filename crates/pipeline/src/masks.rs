@@ -245,7 +245,8 @@ impl LocalOp {
             local::dehaze(&mut done, a.dehaze);
         }
         if a.sharpness > 0.0 {
-            local::sharpen(&mut done, a.sharpness * 1.5, 1.0, 25.0, 0.0, px);
+            let s = crate::detail::Sharpen { amount: a.sharpness * 1.5, radius: 1.0, detail: 25.0, masking: 0.0 };
+            crate::detail::sharpen(&mut done, &s, px);
         }
         img.pixels.par_iter_mut().zip(done.pixels.par_iter()).zip(weights.par_iter()).for_each(|((p, d), &w)| {
             if w > 0.0 {

@@ -22,8 +22,8 @@ fn render(p: &Photo, s: &DevelopSettings, cache: &mut RenderCache) -> (Image, Re
     (img, cache.last)
 }
 
-const ALL: Recomputed = Recomputed { working: true, tone: true, spatial: true, colour: true };
-const NONE: Recomputed = Recomputed { working: false, tone: false, spatial: false, colour: false };
+const ALL: Recomputed = Recomputed { working: true, denoised: true, tone: true, spatial: true, colour: true };
+const NONE: Recomputed = Recomputed { working: false, denoised: false, tone: false, spatial: false, colour: false };
 
 #[test]
 fn recomputes_only_what_changed() {
@@ -49,6 +49,16 @@ fn recomputes_only_what_changed() {
     s.basic.exposure = 0.4;
     assert_eq!(render(&p, &s, &mut cache).1, Recomputed { tone: true, spatial: true, colour: true, ..NONE });
     s.curves.master = xmp::Curve(vec![(0.0, 10.0), (255.0, 245.0)]);
+    assert_eq!(render(&p, &s, &mut cache).1, Recomputed { tone: true, spatial: true, colour: true, ..NONE });
+
+    // Noise reduction: its stage and everything after it; the working
+    // image is kept.
+    s.detail.luminance_nr = 40.0;
+    assert_eq!(render(&p, &s, &mut cache).1, Recomputed { denoised: true, tone: true, spatial: true, colour: true, ..NONE });
+    s.detail.luminance_nr_detail = 70.0;
+    assert_eq!(render(&p, &s, &mut cache).1, Recomputed { denoised: true, tone: true, spatial: true, colour: true, ..NONE });
+    // A tone slider keeps the denoised image.
+    s.basic.contrast = 15.0;
     assert_eq!(render(&p, &s, &mut cache).1, Recomputed { tone: true, spatial: true, colour: true, ..NONE });
 
     // Grain is added after the render: nothing to redo.
@@ -88,4 +98,27 @@ fn owned_render_matches_borrowed_render() {
     let pipeline = Pipeline::new(&s, SourceKind::of(&p));
     let opts = RenderOptions::default();
     assert_eq!(pipeline.render_owned(p.clone(), &opts), pipeline.render(&p, &opts));
+}
+
+/// Alt on Masking: the sharpening mask instead of the photo, grey (white
+/// where sharpening acts), the same with and without the cache, and the
+/// cached stages up to tone are reused for it.
+#[test]
+fn the_sharpening_mask_can_be_shown() {
+    use pipeline::View;
+    // A sharp vertical edge on a flat field.
+    let data = Image::from_fn(120, 80, |x, _| if x < 60 { [0.2; 3] } else { [0.7; 3] });
+    let p = Photo { info: PhotoInfo::default(), data, color: ColorSource::Working };
+    let mut s = DevelopSettings::default();
+    s.detail.sharpen_edge_masking = 70.0;
+    let pipeline = Pipeline::new(&s, SourceKind::of(&p));
+    let opts = RenderOptions { view: View::SharpenMask, ..Default::default() };
+    let mut cache = RenderCache::new();
+    pipeline.render_cached(&p, &RenderOptions::default(), &mut cache);
+    let mask = pipeline.render_cached(&p, &opts, &mut cache);
+    assert!(!cache.last.tone && !cache.last.working, "{:?}", cache.last);
+    assert_eq!(mask, pipeline.render(&p, &opts));
+    assert!(mask.pixels.iter().all(|q| q[0] == q[1] && q[1] == q[2]));
+    assert!(mask.get(60, 40)[0] > 0.8, "edge {:?}", mask.get(60, 40));
+    assert!(mask.get(20, 40)[0] < 0.05, "flat {:?}", mask.get(20, 40));
 }

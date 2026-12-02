@@ -99,7 +99,7 @@ pub fn render(data: &Image, reference: &Capture, baseline_exposure: f64, crop: O
     adobe::prepare(adobe_profiles, &mut photo, &mut settings);
     let pipeline = Pipeline::new(&settings, SourceKind::of(&photo));
     let full_size = data.width.max(data.height);
-    let rendered = pipeline.render(&photo, &RenderOptions { max_size: None, full_size: Some(full_size) });
+    let rendered = pipeline.render(&photo, &RenderOptions { max_size: None, full_size: Some(full_size), ..Default::default() });
     RgbImage::from_raw(rendered.width as u32, rendered.height as u32, raw::encode_srgb8(&rendered, 0.0)).expect("preview size")
 }
 

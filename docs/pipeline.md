@@ -8,6 +8,7 @@ Implemented in the [`pipeline`](../crates/pipeline) crate. Every Camera Raw pane
 |---|---|---|---|
 | 1 | **White balance** | camera → linear ProPhoto | `As Shot`, `Custom` (absolute Temperature/Tint through the DNG matrices), named presets (Daylight, Cloudy…), `Auto` (grey world). On JPEG/TIFF: `IncrementalTemperature/Tint` (±100 mired). |
 | 1a | **Straighten / crop** | linear ProPhoto | `CropAngle` turns the oriented photo about its centre (bilinear), then `CropTop/Left/Bottom/Right` cut the frame ([`geometry.rs`](../crates/pipeline/src/geometry.rs)). Done first, so the post-crop vignette and every spatial stage see the final frame |
+| 1a′ | **Noise reduction** | linear, square-root domain | luminance and colour, wavelets with a local Wiener gain; see [Noise reduction and sharpening](#noise-reduction-and-sharpening) |
 | 1b | **Camera profile HueSatMap** | linear ProPhoto | only with an Adobe DCP (see below), interpolated between the two illuminants like the matrices |
 | 2 | **Calibration** | linear 3×3 matrix | each Rec.709 primary rotated in hue (±100 ≈ ±25°) and scaled in saturation; white stays white |
 | 3 | **Exposure** | linear | `Exposure2012` + the DNG `BaselineExposure` |
@@ -22,11 +23,10 @@ Implemented in the [`pipeline`](../crates/pipeline) crate. Every Camera Raw pane
 | 8 | **Curves** | Melissa | parametric (4 regions with splits) → master points → R/G/B, monotone cubic spline (Fritsch–Carlson) |
 | 9 | **ShadowTint** | Melissa | green/magenta in the shadows |
 | 9b | **Local corrections (point-wise)** | Melissa | for each mask, through its weight map: Exposure and Temperature/Tint as gains in linear, Contrast/Highlights/Shadows/Whites/Blacks through one point-wise Basic curve (a mask's Highlights/Shadows are not local filters), Saturation around the luma ([`masks.rs`](../crates/pipeline/src/masks.rs)) |
-| 10 | **Colour NR** | Melissa | chroma blur, radius ∝ Amount |
 | 11 | **Texture / Clarity** | Melissa luma | difference from an edge-aware base (guided filter, 0.25% / 2% of the long edge), weighted towards the midtones: no halos along strong edges |
 | 12 | **Dehaze** | Melissa | dark channel prior: airlight from the haziest pixels, transmission refined by a guided filter |
 | 12b | **Glow** (Lumen) | linear light | the bright parts blurred at 1.2% and 4% of the long edge, added back with a screen blend |
-| 13 | **Sharpening** | Melissa luma | unsharp mask: Radius, Detail (halo limit), Masking (edges only) |
+| 13 | **Sharpening** | Melissa luma | unsharp mask with halo suppression at low Detail, Richardson–Lucy deconvolution towards 100, edge mask (Masking) |
 | 13b | **Local corrections (spatial)** | Melissa | Texture/Clarity, Dehaze and Sharpness of each mask: the global operation on a copy, blended in through the weights |
 | 14 | **Post-crop vignette** | Melissa | Amount, Midpoint, Roundness, Feather |
 | 15 | **HSL** | encoded Rec.709 → (Y, a, b) | 8 overlapping bands whose weights sum to 1. Hue ±100 = ±40°, Saturation ±100 = ±13% chroma. Luminance leaves greys alone |
@@ -69,9 +69,25 @@ Corrections stored in the file are applied at decoding, after the demosaic and b
 - Cost: 60–90 ms per 16 MP decode, 20–30 ms at half size.
 - Not for HDR merge inputs: the merged DNG does not carry the correction yet.
 
+## Noise reduction and sharpening
+
+The Detail panel ([`detail.rs`](../crates/pipeline/src/detail.rs)).
+
+**Noise reduction** runs first, on linear data before any tone work, so exposure and curves do not change what counts as noise; it is a stage of its own in the cache, so tone and colour sliders do not redo it.
+
+- The image goes to a square-root domain, where sensor noise is roughly uniform (a variance-stabilising transform), and is split into luma `(R + 2G + B)/4` and two colour differences, R − G and B − G.
+- Each plane is split into wavelet scales (à trous, B3 spline), and each coefficient is scaled by a **local Wiener gain**: the variance around it minus what noise alone would give, over that variance (Mıhçak et al., 1999). Flat areas are smoothed, texture and edges keep most of their detail, which a fixed threshold cannot do (a first version with thresholds removed noise and texture together and gained nothing).
+- **Luminance** 50 is the plain Wiener filter; **Detail** scales the noise assumed in the two finest scales, **Contrast** in the coarser ones. **Colour** 25 (Lightroom's default for raw files) is the plain filter for the colour differences; **Colour detail** lets colour change where luma has a real edge; **Colour smoothness** acts on the coarse scales, where the blotches are.
+- **Colour runs as a pyramid**: the finest scale at the image's resolution, the smooth rest reduced by two and filtered one scale coarser, and so on, interpolating back only the change. Coarse colour noise is smooth, so little is lost, and it costs about 4/3 of one scale instead of six: colour noise reduction, on by default, went from 166 to 50 ms at 2048 px. The Wiener variance of the coarse luma scales is also computed on a reduced copy.
+- **No per-camera noise profiles**: the level is measured once per photo, on tiles spread over it at the resolution it was decoded at (median absolute deviation of the finest scale, a low quantile over the tiles: textured tiles overestimate, smooth ones give the floor), and scaled for reduced previews, so a preview is denoised like the full-size image it stands for. About 1 ms.
+
+**Sharpening** runs after the tone curves, on Melissa luma. As in Camera Raw, Detail moves between two methods: an unsharp mask whose low values limit how far a pixel may move (halo suppression) and Richardson–Lucy deconvolution towards 100 (the split is Adobe's, the maths is ours). The Gaussian is exact below 2.5 px, so Radius 0.5–1.5 matters (three box blurs cannot go below about 1.4 px). **Masking** keeps it to edges; `View::SharpenMask` renders the mask, which the app shows while Masking is dragged with Alt held. Local corrections (masks) and output sharpening use the same code; output sharpening's radius depends on the medium (screen 0.6 px, glossy paper 1.0, matte 1.3).
+
+Measured: noise of known size added to the camera JPEG (luminance and colour, uniform in the square-root domain) goes from 28.7 to **31.5 dB** PSNR with Luminance 50 and Colour 50 (test `denoise_recovers_a_noisy_photo`; foliage everywhere is a hard case). On the "Dreamy" reference the mean ΔE moves from 2.63 to 2.66. Cost on the GX80 RW2: 2048 px preview 88 ms with the default Colour 25 (36 ms with noise reduction off), 129 ms with Luminance 50 as well; 16 MP render 383 and 620 ms (163 ms off).
+
 ## Speed and memory
 
-- **Stage cache** (`pipeline::stages`): `Pipeline::render_cached` keeps four stages (working image, tone, spatial filters, colour), each with the settings it was computed from, and redoes only the stages whose settings changed. The photo is recognised by its pixel buffer, size, a sample of its pixels and its colour data, so a new photo or a swapped camera profile is never served from the cache. A cached render is bit-identical to an uncached one (tested).
+- **Stage cache** (`pipeline::stages`): `Pipeline::render_cached` keeps five stages (working image, noise reduction, tone, spatial filters, colour), each with the settings it was computed from, and redoes only the stages whose settings changed. The photo is recognised by its pixel buffer, size, a sample of its pixels and its colour data, so a new photo or a swapped camera profile is never served from the cache. A cached render is bit-identical to an uncached one (tested).
 - **Transfer functions** in the per-pixel passes use tables instead of `powf` (`pipeline::gamma`, error below 2·10⁻⁵), and colour grading is tabulated on luma: the colour pass went from 55 to 26 ms at 2048 px.
 - **Memory**: the demosaic writes only the default crop, the decoder reads the RAW samples in place instead of converting them all to f32, colour noise reduction works one channel at a time, and exports use `Pipeline::render_owned` and an owning `export::finish`, which reuse the photo's pixels instead of copying them. Peak memory for a 16 MP export went from 1.05 GB to 0.53 GB (decode alone from 634 to 368 MB). Scaling linearly, a 45 MP file needs about 1.5 GB; not measured, as there is no such sample yet. Processing in strips would lower it further and is not done.
 
@@ -100,7 +116,7 @@ Folders searched: those in `LUMEN_ADOBE_DIR`; on macOS the Lightroom and Lightro
 
 - **Without an Adobe install** the Adobe Color LookTable is not available: only its curve is applied, and the CLI says so.
 - **Highlights/Shadows, Texture, Clarity, Dehaze** are local and edge-aware now, but only Highlights/Shadows (through the global curve they inherit) and the combination in the "Dreamy" reference are fitted to Lightroom; single-slider references are still to be made (`tools/calibrate`).
-- **Luminance noise reduction** is not implemented (the CLI says so).
+- **Noise reduction** has no per-camera noise profiles (the level is measured on each photo) and is not yet checked on real high-ISO RAW files nor fitted to Lightroom.
 - **Lens correction**: only what the file carries (see [Lens corrections](#lens-corrections)); no lens database (lensfun), no correction of lateral chromatic aberration or vignetting for Panasonic RW2s (not in their metadata), no Optics panel in the app.
 - **Input ICC profiles** (JPEG/TIFF): sRGB is assumed.
 

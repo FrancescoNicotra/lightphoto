@@ -81,8 +81,52 @@ impl Format {
 pub struct ExportOptions {
     pub size: Size,
     pub format: Format,
-    /// Output sharpening for screen, 0 (off) to 100, applied after resizing.
+    /// Output sharpening, 0 (off) to 100, applied after resizing.
     pub sharpen: f32,
+    /// What the output sharpening is for.
+    pub sharpen_for: Medium,
+}
+
+/// Output sharpening target, as in Lightroom's export dialog: paper spreads
+/// ink, so it takes a wider radius than a screen, matte more than glossy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Medium {
+    #[default]
+    Screen,
+    Glossy,
+    Matte,
+}
+
+impl Medium {
+    /// Sharpening radius in output pixels.
+    pub fn radius(self) -> f32 {
+        match self {
+            Medium::Screen => 0.6,
+            Medium::Glossy => 1.0,
+            Medium::Matte => 1.3,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Medium::Screen => "screen",
+            Medium::Glossy => "glossy",
+            Medium::Matte => "matte",
+        }
+    }
+}
+
+impl std::str::FromStr for Medium {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "screen" => Ok(Medium::Screen),
+            "glossy" => Ok(Medium::Glossy),
+            "matte" => Ok(Medium::Matte),
+            _ => Err(format!("invalid medium {s:?}: use screen, glossy or matte")),
+        }
+    }
 }
 
 /// Resizes a rendered image (display linear ProPhoto, see
@@ -94,7 +138,8 @@ pub fn finish(rendered: Image, pipeline: &Pipeline, opts: &ExportOptions) -> Ima
     img.map(|p| p.map(|v| v.clamp(0.0, 1.0)));
     if opts.sharpen > 0.0 {
         img.map(|p| p.map(raw::color::srgb_oetf));
-        pipeline::local::sharpen(&mut img, opts.sharpen, 0.6, 50.0, 0.0, 1.0);
+        let s = pipeline::detail::Sharpen { amount: opts.sharpen, radius: opts.sharpen_for.radius(), detail: 25.0, masking: 0.0 };
+        pipeline::detail::sharpen(&mut img, &s, 1.0);
         img.map(|p| p.map(|v| raw::color::srgb_eotf(v.clamp(0.0, 1.0))));
     }
     pipeline.grain(&mut img);

@@ -120,7 +120,7 @@ pub struct LumenApp {
 
     job_id: u64,
     /// The last render request: edit, detail, draft, mask overlay.
-    last_sent: Option<(Edit, bool, bool, Option<usize>)>,
+    last_sent: Option<(Edit, bool, bool, Option<usize>, pipeline::View)>,
     after: Option<Shown>,
     detail: Option<Shown>,
     before: Option<TextureHandle>,
@@ -759,15 +759,16 @@ impl LumenApp {
         let detail = self.wants_detail && !self.viewer.show_before;
         let draft = (pointer_down && ctx.dragged_id().is_some()) || self.script.as_ref().is_some_and(Script::dragging);
         let overlay = self.mask_ui.selected.filter(|_| self.mask_ui.overlay && self.mask_ui.open && self.crop_tool.is_none());
-        if let Some((e, d, was_draft, o)) = &self.last_sent {
+        let view = if self.panel_state.sharpen_mask { pipeline::View::SharpenMask } else { pipeline::View::Photo };
+        if let Some((e, d, was_draft, o, v)) = &self.last_sent {
             // Same request: resend only to replace a draft by the preview.
-            if e == target && *d == detail && *o == overlay && (draft || !*was_draft) {
+            if e == target && *d == detail && *o == overlay && *v == view && (draft || !*was_draft) {
                 return;
             }
         }
         self.job_id += 1;
-        let job = RenderJob { id: self.job_id, generation: c.generation, edit: target.clone(), draft, detail, overlay };
-        self.last_sent = Some((target.clone(), detail, draft, overlay));
+        let job = RenderJob { id: self.job_id, generation: c.generation, edit: target.clone(), draft, detail, overlay, view };
+        self.last_sent = Some((target.clone(), detail, draft, overlay, view));
         self.worker.render(job);
     }
 
@@ -1672,7 +1673,7 @@ impl LumenApp {
     fn is_idle(&self) -> bool {
         let Some(c) = &self.current else { return self.preset_rx.is_none() };
         let rendered = |s: &Option<Shown>| s.as_ref().is_some_and(|s| s.id == self.job_id);
-        let detail = self.last_sent.as_ref().is_some_and(|(_, d, _, _)| *d);
+        let detail = self.last_sent.as_ref().is_some_and(|(_, d, _, _, _)| *d);
         (c.error.is_some() || (c.loaded && rendered(&self.after) && self.render_quality != Quality::Draft))
             && (!detail || rendered(&self.detail))
             && (!self.viewer.show_before || self.before.is_some())
