@@ -2,13 +2,13 @@
 //! to a decoded photo, in Camera Raw's order:
 //!
 //! ```text
-//! linear ProPhoto (white balanced) ─ straighten/crop
+//! linear ProPhoto (white balanced) ─ straighten/crop ─ noise reduction
 //!   ─ calibration ─ exposure ─ highlight recovery (raw) ─ shoulder (raw)
 //!   → Melissa: profile curve ─ profile RGB table ─ Contrast
 //!     ─ local Highlights/Shadows ─ Whites/Blacks ─ parametric
 //!     ─ point curves ─ shadow tint                                  (pass A)
 //!   → local corrections (masks): point-wise sliders
-//!   → colour NR ─ Texture/Clarity ─ Dehaze ─ Glow ─ sharpening
+//!   → Texture/Clarity ─ Dehaze ─ Glow ─ sharpening
 //!     ─ local Texture/Clarity/Dehaze/Sharpness ─ vignette           (spatial)
 //!   → HSL ─ vibrance/saturation ─ colour grading ─ .cube LUT        (pass B)
 //!   → display-referred linear ProPhoto; grain is added after resizing
@@ -17,6 +17,7 @@
 pub mod acr3;
 pub mod adobe;
 pub mod colour;
+pub mod detail;
 pub mod edge;
 pub mod gamma;
 pub mod geometry;
@@ -84,6 +85,17 @@ pub struct RenderOptions {
     /// are scaled from it. RAW files know it from their crop; defaults to
     /// the photo's own size otherwise.
     pub full_size: Option<usize>,
+    /// What to show instead of the developed photo.
+    pub view: View,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Photo,
+    /// The sharpening mask in black and white (white is sharpened), as
+    /// Lightroom shows it while Masking is dragged with Alt held.
+    SharpenMask,
 }
 
 /// The parts of a camera profile (.dcp) that act on pixels, for one photo
@@ -187,9 +199,6 @@ impl Pipeline {
         if s.presence.texture != 0.0 || s.presence.clarity != 0.0 || s.presence.dehaze != 0.0 {
             warnings.push("Texture, Clarity and Dehaze are approximations of Adobe's local filters".into());
         }
-        if s.detail.luminance_nr > 0.0 {
-            warnings.push("luminance noise reduction is not implemented yet".into());
-        }
         let locals: Vec<masks::LocalOp> = s.masks.iter().enumerate().filter_map(|(i, c)| masks::LocalOp::new(i, c)).collect();
         let unsupported = s.masks.iter().filter(|c| !c.is_supported()).count();
         if unsupported > 0 {
@@ -266,10 +275,64 @@ impl Pipeline {
         // Without a cache each stage hands its image to the next: one copy
         // alive at a time, which matters at full size.
         let white = self.white_point(photo);
-        let Working { img, canvas, px } = self.working(photo, opts, white);
+        let Working { mut img, canvas, px } = self.working(photo, opts, white);
+        self.denoise(&mut img, px, || self.noise_level(photo, white, self.full_long(photo, opts)));
         let stage = self.profile_stage(photo, white);
         let weights = self.mask_weights(canvas.0, canvas.1, photo.info.orientation, img.width, img.height);
-        self.process_inner(img, self.exposure(photo) + stage.exposure_offset, px, &stage, &weights)
+        self.process_inner(img, self.exposure(photo) + stage.exposure_offset, px, &stage, &weights, opts.view)
+    }
+
+    /// Noise reduction settings.
+    pub fn noise(&self) -> detail::Noise {
+        let d = &self.settings.detail;
+        detail::Noise {
+            luminance: d.luminance_nr,
+            luminance_detail: d.luminance_nr_detail,
+            luminance_contrast: d.luminance_nr_contrast,
+            color: d.color_nr,
+            color_detail: d.color_nr_detail,
+            color_smoothness: d.color_nr_smoothness,
+        }
+    }
+
+    fn denoises(&self) -> bool {
+        let n = self.noise();
+        n.luminance > 0.0 || n.color > 0.0
+    }
+
+    /// Noise reduction of the linear working image; the noise level is
+    /// asked for only when it is on.
+    fn denoise(&self, img: &mut Image, px: f32, level: impl FnOnce() -> detail::NoiseLevel) {
+        if self.denoises() {
+            detail::denoise(img, &self.noise(), px, level());
+        }
+    }
+
+    /// Long edge of the full-size photo (see [`RenderOptions::full_size`]).
+    fn full_long(&self, photo: &Photo, opts: &RenderOptions) -> usize {
+        opts.full_size.unwrap_or_else(|| photo.info.raw.as_ref().map_or(photo.data.width.max(photo.data.height), |r| r.crop[2].max(r.crop[3])))
+    }
+
+    /// The noise level of `photo` (see [`detail::measure`]), measured on its
+    /// own pixels, at the resolution it was decoded at: tiles spread over the
+    /// photo are developed to the working space instead of the whole image.
+    /// `full_long` is the full-size long edge.
+    pub fn noise_level(&self, photo: &Photo, white: Option<Xy>, full_long: usize) -> detail::NoiseLevel {
+        const TILE: usize = 64;
+        let (w, h) = (photo.data.width, photo.data.height);
+        let (nx, ny) = ((w / TILE).min(8), (h / TILE).min(8));
+        if nx == 0 || ny == 0 {
+            return detail::NoiseLevel::default();
+        }
+        // Tiles spread over the photo, packed side by side.
+        let packed = Image::from_fn(nx * TILE, ny * TILE, |x, y| {
+            let (tx, ty) = (x / TILE, y / TILE);
+            let x0 = (w - TILE) * (2 * tx + 1) / (2 * nx);
+            let y0 = (h - TILE) * (2 * ty + 1) / (2 * ny);
+            photo.data.get(x0 + x % TILE, y0 + y % TILE)
+        });
+        let tiles = Photo { data: packed, info: photo.info.clone(), color: photo.color.clone() }.to_working(white);
+        detail::measure(&tiles, w.max(h) as f32 / full_long.max(1) as f32)
     }
 
     /// As [`Pipeline::render`] for a photo that is not needed afterwards: its
@@ -286,12 +349,14 @@ impl Pipeline {
             photo.info.raw.as_ref().map_or(photo.data.width.max(photo.data.height), |r| r.crop[2].max(r.crop[3]))
         });
         let orientation = photo.info.orientation;
+        let level = if self.denoises() { self.noise_level(&photo, white, full) } else { detail::NoiseLevel::default() };
         let img = photo.into_working(white);
         let px = img.width.max(img.height) as f32 / full as f32;
         let canvas = (img.width, img.height);
-        let img = geometry::apply(img, &self.settings.crop, orientation);
+        let mut img = geometry::apply(img, &self.settings.crop, orientation);
+        self.denoise(&mut img, px, || level);
         let weights = self.mask_weights(canvas.0, canvas.1, orientation, img.width, img.height);
-        self.process_inner(img, exposure, px, &stage, &weights)
+        self.process_inner(img, exposure, px, &stage, &weights, opts.view)
     }
 
     /// As [`Pipeline::render`], reusing the stages of the previous render
@@ -305,10 +370,23 @@ impl Pipeline {
         if cache.working.as_ref().is_none_or(|(k, _)| *k != key) {
             let working = self.working(photo, opts, white);
             cache.working = Some((key, working));
-            (cache.tone, cache.spatial, cache.colour) = (None, None, None);
+            (cache.denoised, cache.tone, cache.spatial, cache.colour) = (None, None, None, None);
             last.working = true;
         }
         let working = &cache.working.as_ref().expect("just filled").1;
+
+        let key = self.noise();
+        if cache.denoised.as_ref().is_none_or(|(k, _)| *k != key) {
+            let img = self.denoises().then(|| {
+                let mut img = working.img.clone();
+                self.denoise(&mut img, working.px, || self.noise_level(photo, white, self.full_long(photo, opts)));
+                img
+            });
+            cache.denoised = Some((key, img));
+            (cache.tone, cache.spatial, cache.colour) = (None, None, None);
+            last.denoised = true;
+        }
+        let input = cache.denoised.as_ref().and_then(|(_, i)| i.as_ref()).unwrap_or(&working.img);
 
         let stage = self.profile_stage(photo, white);
         let key = ToneKey {
@@ -325,16 +403,21 @@ impl Pipeline {
         if cache.tone.as_ref().is_none_or(|(k, _)| *k != key) {
             let (w, h) = working.canvas;
             let weights = self.mask_weights(w, h, photo.info.orientation, working.img.width, working.img.height);
-            let img = self.tone_stage(working.img.clone(), key.exposure, &stage, &weights);
+            let img = self.tone_stage(input.clone(), key.exposure, &stage, &weights);
             cache.tone = Some((key, Toned { img, weights }));
             (cache.spatial, cache.colour) = (None, None);
             last.tone = true;
         }
         let toned = &cache.tone.as_ref().expect("just filled").1;
+        if opts.view == View::SharpenMask {
+            cache.last = last;
+            return self.sharpen_mask_view(&toned.img, working.px);
+        }
 
         let (p, e) = (&s.presence, &s.effects);
+        let d = &s.detail;
         let key = SpatialKey {
-            detail: s.detail.clone(),
+            sharpen: [d.sharpness, d.sharpen_radius, d.sharpen_detail, d.sharpen_edge_masking],
             local: [p.texture, p.clarity, p.dehaze],
             vignette: [e.vignette_amount, e.vignette_midpoint, e.vignette_roundness, e.vignette_feather],
             glow: e.glow,
@@ -375,10 +458,7 @@ impl Pipeline {
         };
         let img = src.to_working(white);
         // Pixel radii are given for the full-size image.
-        let full = opts.full_size.unwrap_or_else(|| {
-            photo.info.raw.as_ref().map_or(photo.data.width.max(photo.data.height), |r| r.crop[2].max(r.crop[3]))
-        });
-        let px = img.width.max(img.height) as f32 / full as f32;
+        let px = img.width.max(img.height) as f32 / self.full_long(photo, opts) as f32;
         // Cropping first: the post-crop vignette and the other spatial
         // operations then see the final frame.
         let canvas = (img.width, img.height);
@@ -405,7 +485,10 @@ impl Pipeline {
 
     pub fn process_with(&self, img: Image, exposure: f32, px: f32, stage: &ProfileStage) -> Image {
         // Without a frame the masks cannot be placed: they are left out.
-        self.process_inner(img, exposure, px, stage, &[])
+        let mut img = img;
+        let level = if self.denoises() { detail::measure(&img, px) } else { detail::NoiseLevel::default() };
+        self.denoise(&mut img, px, || level);
+        self.process_inner(img, exposure, px, stage, &[], View::Photo)
     }
 
     /// The shape of mask `index` (ignoring its Amount and on/off switch)
@@ -418,8 +501,11 @@ impl Pipeline {
     }
 
     /// `weights` holds one map per entry of `self.locals` (or none at all).
-    fn process_inner(&self, img: Image, exposure: f32, px: f32, stage: &ProfileStage, weights: &[Vec<f32>]) -> Image {
+    fn process_inner(&self, img: Image, exposure: f32, px: f32, stage: &ProfileStage, weights: &[Vec<f32>], view: View) -> Image {
         let img = self.tone_stage(img, exposure, stage, weights);
+        if view == View::SharpenMask {
+            return self.sharpen_mask_view(&img, px);
+        }
         let img = self.spatial_stage(img, px, weights);
         self.colour_stage(img)
     }
@@ -458,7 +544,6 @@ impl Pipeline {
     /// Filters that look at neighbouring pixels, on Melissa values.
     fn spatial_stage(&self, mut img: Image, px: f32, weights: &[Vec<f32>]) -> Image {
         let s = &self.settings;
-        local::color_nr(&mut img, s.detail.color_nr, px);
         if s.presence.texture != 0.0 || s.presence.clarity != 0.0 {
             local::local_contrast(&mut img, s.presence.texture, s.presence.clarity);
         }
@@ -467,13 +552,21 @@ impl Pipeline {
         }
         local::glow(&mut img, s.effects.glow);
         let d = &s.detail;
-        local::sharpen(&mut img, d.sharpness, d.sharpen_radius, d.sharpen_detail, d.sharpen_edge_masking, px);
+        let sharpen = detail::Sharpen { amount: d.sharpness, radius: d.sharpen_radius, detail: d.sharpen_detail, masking: d.sharpen_edge_masking };
+        detail::sharpen(&mut img, &sharpen, px);
         for (op, w) in self.locals.iter().zip(weights) {
             op.spatial(&mut img, w, px);
         }
         let e = &s.effects;
         local::vignette(&mut img, e.vignette_amount, e.vignette_midpoint, e.vignette_roundness, e.vignette_feather);
         img
+    }
+
+    /// The sharpening mask of a toned (Melissa) image, as a grey picture
+    /// in display linear ProPhoto: white is sharpened, black is spared.
+    fn sharpen_mask_view(&self, toned: &Image, px: f32) -> Image {
+        let mask = detail::sharpen_mask(toned, self.settings.detail.sharpen_edge_masking, px);
+        Image { width: toned.width, height: toned.height, pixels: mask.into_iter().map(|m| [gamma::eotf(m.clamp(0.0, 1.0)); 3]).collect() }
     }
 
     /// Melissa → colour controls → display linear ProPhoto.

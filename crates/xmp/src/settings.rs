@@ -175,6 +175,8 @@ pub struct Detail {
     pub sharpen_detail: f32,
     pub sharpen_edge_masking: f32,
     pub luminance_nr: f32,
+    pub luminance_nr_detail: f32,
+    pub luminance_nr_contrast: f32,
     pub color_nr: f32,
     pub color_nr_detail: f32,
     pub color_nr_smoothness: f32,
@@ -189,6 +191,8 @@ impl Default for Detail {
             sharpen_detail: 25.0,
             sharpen_edge_masking: 0.0,
             luminance_nr: 0.0,
+            luminance_nr_detail: 50.0,
+            luminance_nr_contrast: 0.0,
             color_nr: 25.0,
             color_nr_detail: 50.0,
             color_nr_smoothness: 50.0,
@@ -434,6 +438,8 @@ scalar_keys! {
     "SharpenDetail" => detail.sharpen_detail;
     "SharpenEdgeMasking" => detail.sharpen_edge_masking;
     "LuminanceSmoothing" => detail.luminance_nr;
+    "LuminanceNoiseReductionDetail" => detail.luminance_nr_detail;
+    "LuminanceNoiseReductionContrast" => detail.luminance_nr_contrast;
     "ColorNoiseReduction" => detail.color_nr;
     "ColorNoiseReductionDetail" => detail.color_nr_detail;
     "ColorNoiseReductionSmoothness" => detail.color_nr_smoothness;
@@ -697,7 +703,7 @@ impl DevelopSettings {
             ("Tone curve", curves),
             ("HSL / Color mixer", hsl),
             ("Color grading", grading),
-            ("Detail", pick(&["Sharpness", "SharpenRadius", "SharpenDetail", "SharpenEdgeMasking", "LuminanceSmoothing", "ColorNoiseReduction", "ColorNoiseReductionDetail", "ColorNoiseReductionSmoothness"])),
+            ("Detail", pick(&["Sharpness", "SharpenRadius", "SharpenDetail", "SharpenEdgeMasking", "LuminanceSmoothing", "LuminanceNoiseReductionDetail", "LuminanceNoiseReductionContrast", "ColorNoiseReduction", "ColorNoiseReductionDetail", "ColorNoiseReductionSmoothness"])),
             ("Effects", effects),
             ("Calibration", pick(&["ShadowTint", "RedHue", "RedSaturation", "GreenHue", "GreenSaturation", "BlueHue", "BlueSaturation"])),
             ("Profile", profile),

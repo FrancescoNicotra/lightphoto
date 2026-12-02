@@ -108,7 +108,7 @@ pub fn blend(before: &DevelopSettings, after: &DevelopSettings, t: f32, as_shot:
 /// Slider limits, so 200% does not push a value off its scale.
 fn range(key: &str) -> (f32, f32) {
     const POSITIVE: &[&str] = &[
-        "Sharpness", "SharpenDetail", "SharpenEdgeMasking", "LuminanceSmoothing", "ColorNoiseReduction",
+        "Sharpness", "SharpenDetail", "SharpenEdgeMasking", "LuminanceSmoothing", "LuminanceNoiseReductionDetail", "LuminanceNoiseReductionContrast", "ColorNoiseReduction",
         "ColorNoiseReductionDetail", "ColorNoiseReductionSmoothness", "GrainAmount", "GrainSize", "GrainFrequency",
         "PostCropVignetteMidpoint", "PostCropVignetteFeather", "SplitToningShadowSaturation", "SplitToningHighlightSaturation",
         "ColorGradeMidtoneSat", "ColorGradeGlobalSat", "ColorGradeBlending", "Glow",

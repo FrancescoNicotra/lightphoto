@@ -50,6 +50,8 @@ pub struct ExportSettings {
     pub format: FileFormat,
     pub quality: u8,
     pub sharpen: f32,
+    /// Screen, glossy or matte paper: sets the output sharpening radius.
+    pub sharpen_for: export::Medium,
     pub template: String,
     /// Output folder; the photo's own folder when empty.
     pub folder: Option<PathBuf>,
@@ -65,6 +67,7 @@ impl Default for ExportSettings {
             format: FileFormat::Jpeg,
             quality: 92,
             sharpen: 0.0,
+            sharpen_for: export::Medium::Screen,
             template: "{name}-lumen".into(),
             folder: None,
         }
@@ -113,6 +116,7 @@ impl ExportSettings {
             format!("format={}", self.format.ext()),
             format!("quality={}", self.quality),
             format!("sharpen={}", self.sharpen),
+            format!("sharpen_for={}", self.sharpen_for.name()),
             format!("template={}", self.template),
             format!("folder={folder}"),
         ]
@@ -148,6 +152,7 @@ impl ExportSettings {
                 }
                 "quality" => e.quality = v.parse().unwrap_or(e.quality),
                 "sharpen" => e.sharpen = v.parse().unwrap_or(e.sharpen),
+                "sharpen_for" => e.sharpen_for = v.parse().unwrap_or(e.sharpen_for),
                 "template" if !v.is_empty() => e.template = v.into(),
                 "folder" if !v.is_empty() => e.folder = Some(v.into()),
                 _ => {}
@@ -208,7 +213,17 @@ pub fn dialog(ui: &mut Ui, s: &mut ExportSettings, photo: &Path, full: [usize; 2
         }
 
         ui.label(tr("Output sharpening", "Nitidezza output"));
-        ui.add(egui::Slider::new(&mut s.sharpen, 0.0..=100.0).fixed_decimals(0)).on_hover_text(tr("Sharpening for screen, after resizing (0 = none)", "Nitidezza per lo schermo, dopo il ridimensionamento (0 = nessuna)"));
+        ui.vertical(|ui| {
+            ui.add(egui::Slider::new(&mut s.sharpen, 0.0..=100.0).fixed_decimals(0)).on_hover_text(tr("Sharpening after resizing (0 = none)", "Nitidezza dopo il ridimensionamento (0 = nessuna)"));
+            ui.add_enabled_ui(s.sharpen > 0.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(tr("For", "Per"));
+                    ui.selectable_value(&mut s.sharpen_for, export::Medium::Screen, tr("Screen", "Schermo"));
+                    ui.selectable_value(&mut s.sharpen_for, export::Medium::Glossy, tr("Glossy paper", "Carta lucida"));
+                    ui.selectable_value(&mut s.sharpen_for, export::Medium::Matte, tr("Matte paper", "Carta opaca"));
+                });
+            });
+        });
         ui.end_row();
 
         ui.label(tr("File name", "Nome file"));
@@ -313,7 +328,7 @@ pub fn run_export(photo: &Path, edit: &Edit, s: &ExportSettings, adobe: &AdobePr
     if let Some(l) = &edit.lut {
         pipeline = pipeline.with_cube((*l.cube).clone(), edit.lut_amount / 100.0);
     }
-    let opts = ExportOptions { size: s.size(), format: s.format(), sharpen: s.sharpen };
+    let opts = ExportOptions { size: s.size(), format: s.format(), sharpen: s.sharpen, sharpen_for: s.sharpen_for };
     let info = img.info.clone();
     let rendered = pipeline.render_owned(img, &RenderOptions::default());
     // Named after the developed (cropped) size.
@@ -338,6 +353,7 @@ mod tests {
             format: FileFormat::Png,
             quality: 80,
             sharpen: 25.0,
+            sharpen_for: export::Medium::Matte,
             template: "{name}-{preset}".into(),
             folder: Some("/tmp/out".into()),
             ..Default::default()
@@ -345,7 +361,7 @@ mod tests {
         let back = ExportSettings::from_storage(&s.to_storage());
         assert_eq!(back.size(), Size::Fit(1600, 900));
         assert_eq!(back.format, FileFormat::Png);
-        assert_eq!((back.quality, back.sharpen), (80, 25.0));
+        assert_eq!((back.quality, back.sharpen, back.sharpen_for), (80, 25.0, export::Medium::Matte));
         assert_eq!(back.template, s.template);
         assert_eq!(back.folder, s.folder);
     }

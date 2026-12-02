@@ -5,8 +5,9 @@
 //!
 //! ```text
 //! working  ─ reduce to the render size, white balance, crop
+//! denoised ─ luminance and colour noise reduction (linear light)
 //! tone     ─ calibration, exposure, profile, Basic, curves, masks (point)
-//! spatial  ─ colour NR, Texture/Clarity, Dehaze, sharpening, masks, vignette
+//! spatial  ─ Texture/Clarity, Dehaze, Glow, sharpening, masks, vignette
 //! colour   ─ HSL, vibrance/saturation, colour grading, .cube LUT
 //! ```
 //!
@@ -17,12 +18,15 @@
 
 use raw::color::Xy;
 use raw::{ColorSource, Image, Orientation, Photo};
-use xmp::{Basic, Calibration, ColorGrade, Crop, Detail, Hsl, Look, ParametricCurve, RgbTable, ToneCurves};
+use xmp::{Basic, Calibration, ColorGrade, Crop, Hsl, Look, ParametricCurve, RgbTable, ToneCurves};
+
+use crate::detail::Noise;
 
 /// What the last render recomputed (for tests and timing).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Recomputed {
     pub working: bool,
+    pub denoised: bool,
     pub tone: bool,
     pub spatial: bool,
     pub colour: bool,
@@ -34,6 +38,8 @@ pub struct Recomputed {
 #[derive(Default)]
 pub struct RenderCache {
     pub(crate) working: Option<(WorkingKey, Working)>,
+    /// `None` image: noise reduction is off and the working image is used.
+    pub(crate) denoised: Option<(Noise, Option<Image>)>,
     pub(crate) tone: Option<(ToneKey, Toned)>,
     pub(crate) spatial: Option<(SpatialKey, Image)>,
     pub(crate) colour: Option<(ColourKey, Image)>,
@@ -54,6 +60,7 @@ impl RenderCache {
     pub fn memory(&self) -> usize {
         let size = |img: &Image| img.pixels.len() * std::mem::size_of::<[f32; 3]>();
         self.working.as_ref().map_or(0, |(_, w)| size(&w.img))
+            + self.denoised.as_ref().and_then(|(_, i)| i.as_ref()).map_or(0, size)
             + self.tone.as_ref().map_or(0, |(_, t)| size(&t.img) + t.weights.iter().map(|w| w.len() * 4).sum::<usize>())
             + self.spatial.as_ref().map_or(0, |(_, i)| size(i))
             + self.colour.as_ref().map_or(0, |(_, i)| size(i))
@@ -130,7 +137,8 @@ pub(crate) struct Toned {
 /// Grain is not here: it is added after the render, at the output size.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SpatialKey {
-    pub detail: Detail,
+    /// Sharpening: amount, radius, detail, masking.
+    pub sharpen: [f32; 4],
     /// Texture, Clarity, Dehaze.
     pub local: [f32; 3],
     /// Post-crop vignette: amount, midpoint, roundness, feather.

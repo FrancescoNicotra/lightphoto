@@ -30,6 +30,7 @@ develop options:
   --size S            original (default), 2048, 50% or 1920x1080
   --quality Q         JPEG quality, default 92
   --sharpen N         output sharpening 0..100 after resizing, default 0
+  --sharpen-for M     screen (default), glossy or matte paper
   --format F          jpg (default), png or tif, when -o is a directory
   --name T            file name template in a directory, default {name}; also {preset}, {size}
   --exposure EV       added to the preset's exposure
@@ -73,6 +74,7 @@ struct Args {
     size: Size,
     quality: u8,
     sharpen: f32,
+    sharpen_for: export::Medium,
     format: Option<String>,
     name: String,
     exposure: f32,
@@ -112,6 +114,7 @@ fn parse_args() -> Result<Args, String> {
         size: Size::Original,
         quality: 92,
         sharpen: 0.0,
+        sharpen_for: export::Medium::Screen,
         format: None,
         name: "{name}".into(),
         exposure: 0.0,
@@ -143,6 +146,7 @@ fn parse_args() -> Result<Args, String> {
             "--size" => args.size = value("--size", it.next())?.parse()?,
             "--quality" => args.quality = num::<u8>("--quality", it.next())?.min(100),
             "--sharpen" => args.sharpen = num("--sharpen", it.next())?,
+            "--sharpen-for" => args.sharpen_for = value("--sharpen-for", it.next())?.parse()?,
             "--format" => args.format = Some(value("--format", it.next())?),
             "--name" => args.name = value("--name", it.next())?,
             "--exposure" => args.exposure = num("--exposure", it.next())?,
@@ -337,7 +341,7 @@ fn develop(args: &Args) -> CliResult<()> {
         };
         let format = Format::from_path(&path, args.quality)
             .ok_or_else(|| format!("unsupported output format {:?} (use .jpg, .png or .tif)", path.display()))?;
-        let opts = ExportOptions { size: args.size, format, sharpen: args.sharpen };
+        let opts = ExportOptions { size: args.size, format, sharpen: args.sharpen, sharpen_for: args.sharpen_for };
         let finished = export::finish(rendered, &pipeline, &opts);
         export::save(&finished, &info, format, &path)?;
 
@@ -401,7 +405,7 @@ fn dng(args: &Args) -> CliResult<()> {
     let adobe_profiles = if args.no_adobe { AdobeProfiles::default() } else { AdobeProfiles::discover() };
     let prepared = adobe::prepare(&adobe_profiles, &mut photo, &mut settings);
     let pipeline = Pipeline::new(&settings, SourceKind::of(&photo));
-    let rendered = pipeline.render(&photo, &RenderOptions { max_size: None, full_size: Some(full_size) });
+    let rendered = pipeline.render(&photo, &RenderOptions { max_size: None, full_size: Some(full_size), ..Default::default() });
     let preview = image::RgbImage::from_raw(rendered.width as u32, rendered.height as u32, raw::encode_srgb8(&rendered, 0.0))
         .ok_or("preview size mismatch")?;
     if let Some(p) = &prepared.camera_profile {
