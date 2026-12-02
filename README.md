@@ -129,6 +129,7 @@ A few tests still skip, by design, when what they need cannot be in the reposito
 | `crates/test-samples` | where the tests find the sample photos (full or versioned crops) |
 | `tools/` | `lumen-cli`, `xmp-dump`, `compare`, `calibrate` (calibration bench, [docs/calibration.md](docs/calibration.md)) |
 | `samples/` | the sample preset; `ci/`: small versioned photos for the tests |
+| `plan/` | the development plans, in Italian: overall plan (`PIANO.md`), filters and structural weaknesses (`FILTRI.md`), HDR merge (`HDR.md`) |
 
 ## Adobe profiles
 
